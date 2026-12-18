@@ -5,7 +5,8 @@ A browser-native microservice resilience simulator for the Open Agentic Web Chal
 ## Features
 
 - Interactive Canvas topology, traffic animation, queue depth, latency, error rate and estimated hourly cost.
-- E-commerce and telemetry-ingest scenarios with configurable traffic and SLA targets.
+- E-commerce and telemetry-ingest templates, plus a manual topology editor and agent-assisted architecture construction.
+- Configurable traffic and SLA targets.
 - Traffic spikes, node failures, recovery, caching, circuit breakers, rate limits, replicas, autoscaling and retry backoff.
 - A deterministic no-key Auto-fix playbook and an optional BYOK assistant with three cooperating agents.
 - Version-checked blueprint locking after the current design has sustained at least three times baseline traffic within its SLA. Export includes Mermaid and descriptive YAML.
@@ -33,11 +34,12 @@ flowchart TD
   Sim --> Blueprint[Markdown blueprint]
 ```
 
-The architect coordinates tests, checks measurements and verifies the SLA. The chaos engineer runs the requested scenario. The resilience advisor applies patterns using measured saturation and verifies their effects. The browser runtime supplies the tools, delegates between agents, validates arguments, reviews writes and returns action receipts.
+The architect can construct or revise a topology from a natural-language description, coordinate tests, check measurements and verify the SLA. The chaos engineer runs the requested scenario. The resilience advisor applies patterns using measured saturation and verifies their effects. The browser runtime supplies the tools, delegates between agents, validates arguments, reviews writes and returns action receipts.
 
 | Site action | Effect | Purpose |
 | --- | --- | --- |
 | `inspect_node_queue_depth` | Read | Current node and end-to-end metrics |
+| `replace_topology` | Write | Atomically replace the local architecture with a version-checked, validated graph |
 | `read_sla_targets` | Read | Targets, SLA status and tested peak |
 | `inject_chaos_spike` | Write | Change load or simulate a node failure |
 | `deploy_resilience_pattern` | Write | Apply a resilience change |
@@ -60,12 +62,19 @@ python -m http.server 8080 --bind 127.0.0.1
 
 Open `http://127.0.0.1:8080/`. Select Flash Sale and Auto-fix to explore without a key. Use a server with the headers in `vercel.json` for cross-origin and conformance tests.
 
+### Build a custom architecture
+
+Select **Edit topology** to start from the current design, or **Blank canvas** to start a draft. Click **Place node** and then the canvas; choose a node to rename it or change its type, capacity per instance, instance count and position. Drag nodes to reposition them. Select two endpoints and a call weight to create or update a directed connection. Select a connection to remove it. Apply the draft to validate and start simulating; cancel to discard it.
+
+A topology supports one traffic source, up to 40 nodes and 120 connections, with every node reachable from the source and no directed cycles. Weights represent independent fractions of upstream calls. Workers default to asynchronous processing and caches default to an 85% hit ratio. Applying a custom architecture resets the simulation history and resilience settings while retaining SLA targets. Reset reloads the last applied custom architecture. Auto-fix scales eligible custom services and adds database read replicas, reporting the measured outcome.
+
 ### AI configuration
 
 Open AI model settings, choose a browser-compatible provider/router, enter your credential and select a tool-capable model. Save and start. Gemini 3.1 Flash Lite (`models/gemini-3.1-flash-lite`) was successfully tested with `https://generativelanguage.googleapis.com/v1beta/openai`. Provider availability, pricing, quotas and CORS depend on the provider. The simulator works independently of inference. Use the settings panel to remove saved credentials and profiles after testing.
 
 Example prompts:
 
+- Build a client source, API gateway, auth service, orders backend, Redis cache, database, queue and worker. Use 1000 baseline and 5000 peak rps.
 - Run a flash sale and tell me where the system breaks.
 - Fix the bottleneck so we meet the SLA, then verify it.
 - Kill Redis at peak traffic and adapt the design (after adding Redis).
@@ -85,7 +94,7 @@ node conformance/check_site.mjs https://YOUR-SITE.vercel.app/
 node conformance/check_site.mjs http://127.0.0.1:8080/ --local-site --scripted-only
 ```
 
-The local check needs a CORS-enabled static server and Chrome/Chromium. A scripted check exercises browser integration with predetermined model responses. The official local scripted check passed on December 18, 2026. Separate live Chromium runs with Gemini 3.1 Flash Lite verified flash-sale injection, agent-driven SLA repair, Redis failure and recovery, and blueprint locking and download. The initial combined run encountered a provider quota limit; separate runs succeeded. The public HTTPS check still needs to be run after deployment.
+The local check needs a CORS-enabled static server and Chrome/Chromium. A scripted check exercises browser integration with predetermined model responses. The official local scripted check passed on December 18, 2026. Separate live Chromium runs with Gemini 3.1 Flash Lite verified flash-sale injection, agent-driven SLA repair, Redis failure and recovery, and blueprint locking and download. The initial combined run encountered a provider quota limit; separate runs succeeded. A separate live Gemini 3.1 Flash Lite run constructed an eight-node, eight-connection custom architecture in two model calls and one approved action. At 1,000 baseline rps the simulated p99 was 86 ms with 0% errors; the configured 5,000 rps peak was not tested in that run. The local scripted checker passed again after the topology editor was added. The public HTTPS check still needs to be run after deployment.
 
 Agent instructions reuse settled measurements from action receipts to reduce redundant model requests. After a provider rate-limit error, check the simulator's current state before continuing and allow the provider quota to recover. Completed local changes are visible in the topology and activity log.
 

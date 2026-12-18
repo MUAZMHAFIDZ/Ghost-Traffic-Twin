@@ -18,7 +18,7 @@ export class AssistantMount {
   /**
    * The first chat message once the visitor has a key: what the assistant can do here.
    */
-  static GREETING = "Hi, I am the Ghost-Traffic-Twin crew. Tell me to run a flash sale, kill a node, find the bottleneck or fix it, and I will do it live on the twin above. I can lock the tested blueprint once the SLA holds.";
+  static GREETING = "Hi, I am the Ghost-Traffic-Twin crew. Describe an architecture to build, or tell me to run a flash sale, kill a node, find the bottleneck or fix it, and I will do it live on the twin above. I can lock the tested blueprint once the SLA holds.";
 
   /**
    * The confirmation dialog's words for each irreversible action. Name each button after
@@ -26,6 +26,12 @@ export class AssistantMount {
    * leave this empty.
    */
   static DIALOGS = {
+    "replace_topology": {
+      title: "Replace this topology?",
+      sentence: "The proposed architecture will replace the running simulation and reset its test history and resilience settings. SLA targets are retained.",
+      confirm: "Apply proposed topology",
+      decline: "Keep current topology",
+    },
     "lock_architecture_blueprint": {
       title: "Lock this architecture?",
       sentence: "The twin will freeze this tested topology and download a blueprint. You cannot change it afterwards without a reset.",
@@ -215,6 +221,15 @@ export class AssistantMount {
    * :return: Details by label, {refusal: reason}, or {} when the action has none.
    */
   static reviewDetails(action, args) {
+    if (action === "replace_topology") {
+      const p = args.topology;
+      return {
+        "Architecture": p.name,
+        "Services": p.nodes.map(n => n.label + " (" + n.kind + ")").join(", "),
+        "Connections": p.edges.length,
+        "Baseline / peak": p.baseRps + " / " + p.flashRps + " rps",
+      };
+    }
     if (action === "lock_architecture_blueprint") {
       const check = App.page.checkLock();
       if (!check.ok) {

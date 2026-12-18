@@ -74,3 +74,11 @@ dialog.assistant-review dt{color:var(--mute)}dialog.assistant-review dd{margin:0
 .assistant-decline{margin-left:8px}
 footer{margin-top:28px;color:var(--mute);font-size:12px;text-align:center}
 #twin-comparison { font-size: 0.85rem; line-height: 1.5; color: #b7d9e8; margin: 0.75rem 0; }
+
+.editor-toolbar{padding:4px 8px}
+#twin-canvas.editing{cursor:crosshair;touch-action:none}
+#topology-editor{border-top:1px solid var(--line);padding:12px}
+#topology-editor form{display:grid;gap:10px}
+.editor-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px}
+.editor-fields :is(select,input){width:100%;min-width:0}
+#topology-editor [role=status]{color:var(--warn);margin:0;font-size:13px}

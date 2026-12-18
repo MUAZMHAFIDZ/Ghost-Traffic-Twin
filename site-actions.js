@@ -2,11 +2,12 @@
 // same methods the page's buttons call, so the agents and the visitor share one rulebook.
 import { App } from "./script.js";
 
-const NODE_IDS = ["gateway", "auth", "catalog", "checkout", "queue", "worker", "db", "cache"];
+import { topologySchema } from "./js/topology.js";
 
 class SiteActions {
   static registerActions(actions) {
     actions.register(SiteActions.inspect());
+    actions.register(SiteActions.replaceTopology());
     actions.register(SiteActions.readSla());
     actions.register(SiteActions.chaos());
     actions.register(SiteActions.deploy());
@@ -14,20 +15,34 @@ class SiteActions {
     actions.register(SiteActions.lock());
   }
 
+  static replaceTopology() {
+    return {
+      name: "replace_topology",
+      description: "Replace the local simulation with a complete architecture. Inspect first and pass the current version. Include exactly one source, 2?40 nodes with unique ids, normalized x/y, capacities and instances for services, and weighted directed connections forming a connected acyclic graph. Resets simulation history and resilience state, retains SLA targets. Browser approval required.",
+      effect: "write",
+      inputSchema: {
+        type: "object", additionalProperties: false, required: ["expectedVersion", "topology"],
+        properties: { expectedVersion: { type: "integer", minimum: 0 }, topology: topologySchema },
+      },
+      execute: args => App.page.replaceTopology(args),
+    };
+  }
+
   static inspect() {
     return {
       name: "inspect_node_queue_depth",
-      description: "Read live node saturation, queues, arrival/capacity rps, errors, latency, scaling and resilience state, plus end-to-end metrics, offered load and bottleneck. Read before diagnosis or when fresh details are needed; successful chaos and deploy receipts already include settled state. Changes nothing.",
+      description: "Read live node saturation, queues, arrival/capacity rps, errors, latency, scaling and resilience state, plus end-to-end metrics, offered load and bottleneck. Set includeArchitecture true to obtain the full editable architecture including source, positions and weights. Read before diagnosis or when fresh details are needed; successful chaos and deploy receipts already include settled state. Changes nothing.",
       effect: "read",
       inputSchema: {
         type: "object", additionalProperties: false,
-        properties: { nodes: { type: "array", items: { type: "string" }, description: "Optional node ids to limit the answer; omit for all nodes." } },
+        properties: { nodes: { type: "array", items: { type: "string" }, description: "Optional node ids to limit the answer; omit for all nodes." }, includeArchitecture: { type: "boolean", description: "Include full architecture for construction or editing." } },
       },
       execute: (args) => {
         const s = App.page.getState();
         if (args && args.nodes && args.nodes.length) {
           s.nodes = s.nodes.filter((n) => args.nodes.includes(n.id));
         }
+        if (args?.includeArchitecture) s.architecture = App.page.sim.topology();
         return s;
       },
     };
@@ -53,7 +68,7 @@ class SiteActions {
         properties: {
           kind: { type: "string", enum: ["traffic_spike", "steady", "kill_node", "slow_node", "restore_node"], description: "The chaos to inject." },
           rps: { type: "integer", minimum: 100, maximum: 200000, description: "Requests per second for traffic_spike." },
-          target: { type: "string", enum: NODE_IDS, description: "Node id for kill_node, slow_node or restore_node, from inspect_node_queue_depth." },
+          target: { type: "string", description: "Node id for kill_node, slow_node or restore_node, from inspect_node_queue_depth." },
         },
       },
       execute: (args) => App.page.injectChaos(args),
@@ -63,13 +78,13 @@ class SiteActions {
   static deploy() {
     return {
       name: "deploy_resilience_pattern",
-      description: "Apply one reversible resilience pattern: redis_cache (85% hit cache, or restart dead cache), rate_limiter (target, max rps), circuit_breaker (target, stale fallback), read_replica (1–3 replicas), autoscale (target, desired instances capped at maxInstances), retry_backoff (damps retries). On success, result.after contains settled node and end-to-end metrics. Size limits and scaling from current arrivalRps and capacityRps; check result.ok.",
+      description: "Apply one reversible resilience pattern: redis_cache (target database to insert an 85% hit cache on an incoming path, or target a dead cache to restart it), rate_limiter (target, max rps), circuit_breaker (target, stale fallback), read_replica (1–3 replicas), autoscale (target, desired instances capped at maxInstances), retry_backoff (damps retries). On success, result.after contains settled node and end-to-end metrics. Size limits and scaling from current arrivalRps and capacityRps; check result.ok.",
       effect: "write",
       inputSchema: {
         type: "object", additionalProperties: false, required: ["pattern"],
         properties: {
           pattern: { type: "string", enum: ["redis_cache", "rate_limiter", "circuit_breaker", "read_replica", "autoscale", "retry_backoff"], description: "The pattern to apply." },
-          target: { type: "string", enum: NODE_IDS, description: "Node id for rate_limiter, circuit_breaker and autoscale." },
+          target: { type: "string", description: "Existing node id for rate_limiter, circuit_breaker, autoscale, database read_replica, or redis_cache (database insertion or cache restoration)." },
           value: { type: "number", description: "rate_limiter: req/s allowed. autoscale: instance count. read_replica: replicas to add." },
         },
       },

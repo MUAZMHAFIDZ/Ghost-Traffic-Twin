@@ -1,3 +1,5 @@
+import { validateTopology } from "./topology.js";
+
 // Ghost-Traffic-Twin: deterministic fluid queueing simulation of a microservice topology.
 // Pure logic, no DOM, so Node tests and the page share one set of rules.
 
@@ -51,7 +53,7 @@ export class Sim {
   }
 
   load(preset) {
-    const p = PRESETS[preset];
+    const p = preset === "custom" ? this.custom : PRESETS[preset];
     if (!p) {
       throw new Error(`Unknown preset ${preset}`);
     }
@@ -61,10 +63,10 @@ export class Sim {
     this.flashRps = p.flashRps;
     this.nodes = p.nodes.map((n) => ({
       ...n, up: true, slow: 1, q: 0, lam: 0, served: 0, shed: 0, dropped: 0, own: 0, util: 0, lat: n.base || 0,
-      p99: n.base || 0, S: 1, P: 0, limit: null, replicas: 0, hit: 0,
+      p99: n.base || 0, S: 1, P: 0, limit: null, replicas: 0, hit: n.hit ?? 0,
       cb: null, cbTimer: 0, cbUntil: 0, cbFrac: 0, inflow: 0, inflowRaw: 0, bad: 0,
     }));
-    this.edges = p.edges.map(([from, to, w]) => ({ from, to, w, flow: 0 }));
+    this.edges = p.edges.map(e => Array.isArray(e) ? { from: e[0], to: e[1], w: e[2], flow: 0 } : { ...e, flow: 0 });
     this.t = 0;
     this.targetRps = this.baseRps;
     this.rps = this.baseRps;
@@ -84,6 +86,29 @@ export class Sim {
     this.sampleAt = 0;
     this.log(`Loaded topology: ${p.name}`);
     this.warm(8);
+  }
+
+  topology() {
+    return {
+      name: this.presetName, baseRps: this.baseRps, flashRps: this.flashRps,
+      nodes: this.nodes.map(({ id, label, kind, x, y, cap, inst, base, max, hit, async }) =>
+        kind === "source" ? { id, label, kind, x, y } : { id, label, kind, x, y, cap, inst, base, max, hit, async: !!async }),
+      edges: this.edges.map(({ from, to, w }) => ({ from, to, w })),
+    };
+  }
+
+  replaceTopology({ expectedVersion, topology }) {
+    if (this.locked) return { ok: false, reason: "Reset the locked architecture before editing." };
+    if (expectedVersion !== this.version) return { ok: false, reason: "Topology version changed. Inspect again before replacing it." };
+    const validated = validateTopology(topology);
+    if (!validated.ok) return validated;
+    const sla = { ...this.sla };
+    this.custom = validated.topology;
+    this.load("custom");
+    this.sla = sla;
+    this.peakSurvived = 0;
+    this.okStreak = this.stableOkStreak = 0;
+    return { ok: true, version: this.version };
   }
 
   log(msg, level = "info") {
@@ -244,7 +269,7 @@ export class Sim {
       n.S = S;
       n.P = Math.min(6000, (n.p99 || 0) + childP);
     }
-    const entry = order[0];
+    const entry = this.nodes.find(n => n.kind === "source");
     const S = entry.S;
     this.clientFail += (1 - S - this.clientFail) * Math.min(1, dt * 2);
     this.kpi = {
@@ -377,24 +402,29 @@ export class Sim {
     };
     let res;
     if (pattern === "redis_cache") {
-      if (this.node("cache")) {
-        const c = this.node("cache");
-        if (!c.up) { c.up = true; this.log("Redis cache restarted", "info"); this.bump(); return { ok: true, note: "Cache node revived.", version: this.version }; }
-        return { ok: false, reason: "A cache already exists in front of the database." };
+      const existing = target ? (n?.kind === "cache" ? n : null) : this.nodes.find(x => x.kind === "cache");
+      if (existing) {
+        if (!existing.up) { existing.up = true; existing.slow = 1; this.log(`${existing.label} restarted`); this.bump(); return { ok: true, note: "Cache node revived.", version: this.version }; }
+        return { ok: false, reason: "A cache already exists; select a database to insert another." };
       }
-      const into = this.edges.find((e) => e.to === "db" && e.from === "catalog");
-      if (!into) {
-        return { ok: false, reason: "No read path into the database to cache." };
-      }
+      const into = this.preset !== "custom" && !target
+        ? this.edges.find(e => e.to === "db" && e.from === "catalog")
+        : this.edges.find(e => this.node(e.to).kind === "db" && (!target || e.to === target) && this.node(e.from).kind !== "cache");
+      if (!into || this.nodes.length >= 40 || this.edges.length >= 120) return { ok: false, reason: "No eligible database path or topology size limit reached." };
+      let id = "cache";
+      for (let i = 2; this.node(id); i++) id = "cache_" + i;
+      const from = this.node(into.from), to = this.node(into.to);
       const cache = {
-        id: "cache", label: "Redis Cache", kind: "cache", cap: 60000, inst: 2, base: 1.5, max: 6,
-        x: 0.65, y: 0.4, up: true, slow: 1, q: 0, lam: 0, served: 0, shed: 0, dropped: 0, own: 0, util: 0, lat: 1.5,
+        id, label: "Redis Cache", kind: "cache", cap: 60000, inst: 2, base: 1.5, max: 6,
+        x: this.preset === "custom" ? (from.x + to.x) / 2 : 0.65,
+        y: this.preset === "custom" ? (from.y + to.y) / 2 : 0.4,
+        up: true, slow: 1, q: 0, lam: 0, served: 0, shed: 0, dropped: 0, own: 0, util: 0, lat: 1.5,
         p99: 3, S: 1, P: 0, limit: null, replicas: 0, hit: 0.85, cb: null, cbTimer: 0, cbUntil: 0, cbFrac: 0, inflow: 0, inflowRaw: 0, bad: 0,
       };
       this.nodes.push(cache);
-      this.edges.splice(this.edges.indexOf(into), 1, { from: "catalog", to: "cache", w: 1, flow: 0 }, { from: "cache", to: "db", w: into.w, flow: 0 });
-      this.log("DEPLOY: Redis cache inserted between Catalog and DB (85% hit rate)", "ok");
-      res = { ok: true, note: "Cache inserted on the catalog read path with an 85% hit rate." };
+      this.edges.splice(this.edges.indexOf(into), 1, { from: from.id, to: id, w: this.preset === "custom" ? into.w : 1, flow: 0 }, { from: id, to: to.id, w: this.preset === "custom" ? 1 : into.w, flow: 0 });
+      this.log(`DEPLOY: Redis cache inserted between ${from.label} and ${to.label} (85% hit rate)`, "ok");
+      res = { ok: true, note: "Cache inserted on the database path with an 85% hit rate." };
     } else if (pattern === "rate_limiter") {
       const bad = need() || (value == null || value < 100 ? { ok: false, reason: "value must be the allowed requests per second (at least 100).", field: "value" } : null);
       if (bad) { return bad; }
@@ -408,7 +438,8 @@ export class Sim {
       this.log(`DEPLOY: circuit breaker + stale fallback on calls to ${n.label}`, "ok");
       res = { ok: true, note: `Calls to ${n.label} are now wrapped: opens at >50% errors for 1s, serves a stale fallback to 60% of rejected calls, probes after 4s.` };
     } else if (pattern === "read_replica") {
-      const db = this.nodes.find((x) => x.kind === "db");
+      const db = target ? (n?.kind === "db" ? n : null) : this.nodes.find((x) => x.kind === "db");
+      if (!db) return { ok: false, reason: "Select an existing database." };
       const count = Math.min(3, Math.max(1, Math.round(value || 1)));
       if (db.replicas >= 3) {
         return { ok: false, reason: "Already at the maximum of 3 read replicas." };
@@ -442,8 +473,7 @@ export class Sim {
 
   rebalance({ replicaReadPct }) {
     if (this.locked) return { ok: false, reason: "The architecture is locked." };
-    const db = this.nodes.find((x) => x.kind === "db");
-    if (!db.replicas) {
+    if (!this.nodes.some(n => n.kind === "db" && n.replicas)) {
       return { ok: false, reason: "No read replica exists yet. Deploy read_replica first." };
     }
     if (replicaReadPct < 0 || replicaReadPct > 100) {
@@ -488,11 +518,12 @@ export class Sim {
 
   blueprint() {
     const real = this.nodes.filter((n) => n.kind !== "source");
-    const id = (s) => s.replace(/[^a-z0-9]/gi, "_");
+    const id = (s) => "n" + this.nodes.findIndex(n => n.id === s);
+    const safeLabel = s => s.replace(/[^a-zA-Z0-9 _.-]/gu, c => "#" + c.codePointAt(0) + ";");
     const mm = ["flowchart LR"];
     for (const n of this.nodes) {
       const extra = n.kind === "source" ? "" : `<br/>${n.inst}x ${Math.round(n.cap)} rps` + (n.limit ? `<br/>limit ${Math.round(n.limit)}` : "") + (n.cb ? "<br/>circuit breaker" : "") + (n.replicas ? `<br/>${n.replicas} read replicas` : "");
-      mm.push(`  ${id(n.id)}["${n.label}${extra}"]`);
+      mm.push(`  ${id(n.id)}["${safeLabel(n.label)}${extra}"]`);
     }
     for (const e of this.edges) {
       mm.push(`  ${id(e.from)} ${this.node(e.to).async ? "-.->" : "-->"} ${id(e.to)}`);
@@ -501,11 +532,12 @@ export class Sim {
       "# Generated by Ghost-Traffic-Twin. Declarative description of the tested topology.",
       "apiVersion: ghost-twin/v1",
       "kind: ArchitectureBlueprint",
-      `metadata:\n  topology: "${this.presetName}"\n  testedPeakRps: ${Math.round(this.peakSurvived)}`,
+      `metadata:\n  topology: ${JSON.stringify(this.presetName)}\n  testedPeakRps: ${Math.round(this.peakSurvived)}`,
       `sla:\n  p99LatencyMs: ${this.sla.p99Ms}\n  errorBudgetPercent: ${this.sla.errorBudgetPct}`,
+      `source: ${JSON.stringify(this.nodes.find(n => n.kind === "source").id)}`,
       "services:",
       ...real.map((n) => [
-        `  - name: ${n.id}`, `    kind: ${n.kind}`, `    replicas: ${n.inst}`, `    capacityRpsPerReplica: ${Math.round(n.cap)}`,
+        `  - name: ${JSON.stringify(n.id)}`, `    label: ${JSON.stringify(n.label)}`, `    kind: ${n.kind}`, `    replicas: ${n.inst}`, `    capacityRpsPerReplica: ${Math.round(n.cap)}`,
         n.limit ? `    rateLimitRps: ${Math.round(n.limit)}` : null,
         n.cb ? "    circuitBreaker: { errorThreshold: 0.5, openSeconds: 4, fallback: stale }" : null,
         n.kind === "cache" ? `    expectedHitRatio: ${n.hit}` : null,
@@ -513,7 +545,7 @@ export class Sim {
       ].filter(Boolean).join("\n")),
       `clientPolicy:\n  retries: ${this.retries <= 0.5 ? "exponential-backoff-with-jitter" : "naive"}`,
       "routes:",
-      ...this.edges.map((e) => `  - { from: ${e.from}, to: ${e.to}, weight: ${e.w}${this.node(e.to).async ? ", async: true" : ""} }`),
+      ...this.edges.map((e) => `  - { from: ${JSON.stringify(e.from)}, to: ${JSON.stringify(e.to)}, weight: ${e.w}${this.node(e.to).async ? ", async: true" : ""} }`),
     ].join("\n");
     return {
       mermaid: mm.join("\n"), yaml, testedPeakRps: Math.round(this.peakSurvived),

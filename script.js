@@ -1,6 +1,7 @@
 // Page script: owns the simulation, draws the live topology canvas, and exposes App.page,
 // which both the page's buttons and the agents' website_* actions call.
 import { Sim, PRESETS } from "./js/sim.js";
+import { TopologyEditor } from "./js/topology-editor.js";
 
 const COLORS = { ok: "#22d3ee", warn: "#fbbf24", crit: "#fb7185", down: "#64748b", ink: "#e6edf7", mute: "#9cacc5", panel: "#0d1020" };
 
@@ -55,6 +56,7 @@ class Page {
   }
 
   async injectChaos(args) {
+    if (this.editor?.draft) return { ok: false, reason: "Apply or cancel the topology draft first." };
     const r = this.sim.chaos(args);
     if (!r.ok) { return r; }
     await this.settle(args.kind === "traffic_spike" ? 8 : 5);
@@ -63,8 +65,10 @@ class Page {
   }
 
   async deploy(args) {
+    if (this.editor?.draft) return { ok: false, reason: "Apply or cancel the topology draft first." };
     const r = this.sim.deploy(args);
     if (!r.ok) { return r; }
+    this.particles = []; this.spawnAcc = {};
     this.syncDom();
     await this.settle(14);
     this.render();
@@ -72,6 +76,7 @@ class Page {
   }
 
   async rebalance(args) {
+    if (this.editor?.draft) return { ok: false, reason: "Apply or cancel the topology draft first." };
     const r = this.sim.rebalance(args);
     if (!r.ok) { return r; }
     await this.settle(10);
@@ -80,10 +85,12 @@ class Page {
   }
 
   checkLock() {
+    if (this.editor?.draft) return { ok: false, reason: "Apply or cancel the topology draft first." };
     return this.sim.checkLock();
   }
 
   lockBlueprint(args) {
+    if (this.editor?.draft) return { ok: false, reason: "Apply or cancel the topology draft first." };
     if (args && args.expectedVersion != null && args.expectedVersion !== this.sim.version) {
       return { ok: false, reason: `The topology changed (version ${this.sim.version}, you had ${args.expectedVersion}). Read it again.` };
     }
@@ -106,15 +113,30 @@ class Page {
     a.remove();
   }
 
-  loadPreset(id) {
+  replaceTopology(args, manual = false) {
+    if (this.editor?.draft && !manual) return { ok: false, reason: "Finish or cancel the manual topology draft first." };
+    const r = this.sim.replaceTopology(args);
+    if (!r.ok) return r;
+    this.clearVisualState();
+    this.syncDom();
+    this.render();
+    return { ...r, after: this.getState(), architecture: this.sim.topology() };
+  }
+
+  clearVisualState() {
     this.ff = 0;
     this.ffResolvers.splice(0).forEach(resolve => resolve());
-    this.sim.load(id);
     this.particles = [];
     this.spawnAcc = {};
     this.sp = [];
     this.blueprintText = "";
     if (this.dom) document.querySelector("#twin-comparison").hidden = true;
+  }
+
+  loadPreset(id) {
+    this.editor?.close();
+    this.sim.load(id);
+    this.clearVisualState();
     this.syncDom();
     this.render();
   }
@@ -127,9 +149,9 @@ class Page {
     this.sctx = this.dom.spark.getContext("2d");
     const on = (sel, fn) => $(sel).addEventListener("click", fn);
     on("#b-flash", () => this.injectChaos({ kind: "traffic_spike" }));
-    on("#b-ddos", () => this.injectChaos({ kind: "traffic_spike", rps: this.sim.flashRps * 2 }));
+    on("#b-ddos", () => this.injectChaos({ kind: "traffic_spike", rps: Math.min(200000, this.sim.flashRps * 2) }));
     on("#b-steady", () => this.injectChaos({ kind: "steady" }));
-    on("#b-killcache", () => this.injectChaos({ kind: "kill_node", target: this.sim.node("cache") ? "cache" : "db" }));
+    on("#b-killcache", () => this.injectChaos({ kind: "kill_node", target: (this.sim.nodes.find(n => n.kind === "cache") || this.sim.nodes.find(n => n.kind === "db"))?.id }));
     on("#b-fix", () => this.autoFix());
     on("#b-lock", () => {
       const r = this.lockBlueprint();
@@ -137,6 +159,7 @@ class Page {
     });
     on("#b-reset", () => this.loadPreset(this.sim.preset));
     this.dom.preset.innerHTML = Object.entries(PRESETS).map(([k, p]) => `<option value="${k}">${p.name}</option>`).join("");
+    this.editor = new TopologyEditor(this);
     this.dom.preset.addEventListener("change", (e) => this.loadPreset(e.target.value));
     $("#sla-p99").addEventListener("change", (e) => this.sim.setSla({ p99Ms: +e.target.value }));
     $("#sla-err").addEventListener("change", (e) => this.sim.setSla({ errorBudgetPct: +e.target.value }));
@@ -159,13 +182,17 @@ class Page {
   /** A fixed playbook, for visitors without an LLM key: the same methods the agents call. */
   async autoFix() {
     const s = this.sim;
-    if (s.locked || this.autoFixRunning) return;
+    if (s.locked || this.editor?.draft || this.autoFixRunning) return;
     this.autoFixRunning = true;
     const before = this.metricsAfter();
     const result = document.querySelector("#twin-comparison");
     result.hidden = false;
     result.textContent = "Running the deterministic resilience playbook…";
-    const steps = [
+    const steps = s.preset === "custom" ? [
+      { pattern: "retry_backoff" },
+      ...s.nodes.filter(n => n.kind !== "source" && n.kind !== "db" && n.up).map(n => ({ pattern: "autoscale", target: n.id, value: n.max })),
+      ...s.nodes.filter(n => n.kind === "db" && n.up && n.replicas < 3).map(n => ({ pattern: "read_replica", target: n.id, value: 3 })),
+    ] : [
       { pattern: "redis_cache" }, { pattern: "retry_backoff" },
       { pattern: "rate_limiter", target: "gateway", value: Math.round(s.targetRps * 1.3) },
       { pattern: "autoscale", target: "gateway", value: 9 }, { pattern: "autoscale", target: "auth", value: 10 },
@@ -176,14 +203,14 @@ class Page {
     try {
       let version = s.version;
       for (const st of steps) {
-        if (s.version !== version || s.locked) { result.textContent = "Auto-fix stopped because the topology changed."; return; }
+        if (s.version !== version || s.locked || this.editor?.draft) { result.textContent = "Auto-fix stopped because the topology changed."; return; }
         s.deploy(st);
         version = s.version;
         this.syncDom();
         await this.settle(2);
       }
       await this.settle(14);
-      if (s.version !== version) { result.textContent = "Auto-fix stopped because the topology changed."; return; }
+      if (s.version !== version || this.editor?.draft) { result.textContent = "Auto-fix stopped because the topology changed."; return; }
       const after = this.metricsAfter();
       result.textContent = `Auto-fix: p99 ${before.p99Ms} → ${after.p99Ms} ms · errors ${before.errorPct}% → ${after.errorPct}% · SLA ${after.slaMet ? "met" : "breached"}.`;
     } finally {
@@ -194,11 +221,18 @@ class Page {
   syncDom() {
     if (!this.dom) return;
     const s = this.sim;
+    if (s.custom && !this.dom.preset.querySelector('option[value="custom"]')) this.dom.preset.add(new Option("Custom topology", "custom"));
+    this.dom.preset.value = s.preset;
+    document.querySelector("#edit-topology").disabled = s.locked;
+    document.querySelector("#empty-topology").disabled = s.locked;
+    document.querySelector("#b-killcache").disabled = s.locked || !s.nodes.some(n => n.kind === "db" || n.kind === "cache");
+    document.querySelector("#load-rps").value = s.targetRps;
     document.querySelector("#sla-p99").value = s.sla.p99Ms;
     document.querySelector("#sla-err").value = s.sla.errorBudgetPct;
     document.querySelector("#sla-p99").disabled = s.locked;
     document.querySelector("#sla-err").disabled = s.locked;
-    document.querySelector("#b-lock").disabled = s.locked;
+    for (const id of ["b-flash", "b-ddos", "b-steady", "b-fix", "b-lock", "load-rps", "sla-p99", "sla-err"]) document.getElementById(id).disabled = s.locked || !!this.editor?.draft;
+    if (this.editor?.draft) document.querySelector("#b-killcache").disabled = true;
     document.querySelector("#twin-lock").hidden = !s.locked;
     if (s.locked) {
       document.querySelector("#twin-lock pre").textContent = this.blueprintText;
@@ -221,7 +255,8 @@ class Page {
   }
 
   pos(n) {
-    return { x: 40 + n.x * (this.W - 80), y: 40 + n.y * (this.H - 80) };
+    const margin = this.editor?.draft || this.sim.preset === "custom" ? Math.min(72, this.W / 3) : 40;
+    return { x: margin + n.x * (this.W - 2 * margin), y: 40 + n.y * (this.H - 80) };
   }
 
   frame(ts) {
@@ -240,7 +275,7 @@ class Page {
       for (let a = simDt; a > 0; a -= 0.1) { this.sim.step(Math.min(0.1, a)); }
     }
     if (this.canvasVisible && ts - this.lastRender >= 1000 / 30 - 1) {
-      this.stepParticles(Math.min(0.1, (ts - this.lastRender) / 1000), this.ff > 0 ? 6 : 1);
+      if (!this.editor?.draft) this.stepParticles(Math.min(0.1, (ts - this.lastRender) / 1000), this.ff > 0 ? 6 : 1);
       this.renderTopology();
       this.lastRender = ts;
     }
@@ -309,6 +344,7 @@ class Page {
     const g = this.ctx, s = this.sim;
     if (!g) { return; }
     g.clearRect(0, 0, this.W, this.H);
+    if (this.editor?.draft) { this.editor.render(g); return; }
     // edges
     for (const e of s.edges) {
       const child = s.node(e.to);
@@ -348,7 +384,7 @@ class Page {
       this.rr(g, x - w / 2, y - h / 2, w, h, 12); g.fill(); g.stroke();
       g.restore();
       g.fillStyle = COLORS.ink; g.font = "600 12px system-ui"; g.textAlign = "center";
-      g.fillText(n.label, x, y - 9);
+      g.fillText(n.label, x, y - 9, w - 12);
       g.fillStyle = COLORS.mute; g.font = "10px ui-monospace, monospace";
       if (n.kind === "source") {
         g.fillText(`${Math.round(s.rps).toLocaleString()} rps`, x, y + 8);
@@ -380,8 +416,19 @@ class Page {
       cell("offered", `${k.rps.toLocaleString()} rps`, false) + cell("good", `${k.good.toLocaleString()} rps`, false) +
       cell("infra cost", `$${k.cost}/h`, false) + cell("SLA", this.sim.locked ? "LOCKED ✓" : ok ? "MET ✓" : "BREACH", !ok);
     if (this.lastKpis !== kpis) { this.dom.kpis.innerHTML = kpis; this.lastKpis = kpis; }
-    const rows = this.sim.events.slice(-9).reverse().map((e) => `<li class="${e.level}"><i>${e.t}s</i>${e.msg}</li>`).join("");
-    if (this.lastLog !== rows) { this.dom.log.innerHTML = rows; this.lastLog = rows; }
+    const events = this.sim.events.slice(-9).reverse();
+    const key = JSON.stringify(events);
+    if (this.lastLog !== key) {
+      this.dom.log.replaceChildren(...events.map(e => {
+        const li = document.createElement("li");
+        li.className = e.level;
+        const time = document.createElement("i");
+        time.textContent = e.t + "s";
+        li.append(time, document.createTextNode(e.msg));
+        return li;
+      }));
+      this.lastLog = key;
+    }
   }
 
   renderSpark() {
