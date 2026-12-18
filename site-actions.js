@@ -18,7 +18,7 @@ class SiteActions {
   static replaceTopology() {
     return {
       name: "replace_topology",
-      description: "Replace the local simulation with a complete architecture. Inspect first and pass the current version. Include exactly one source, 2?40 nodes with unique ids, normalized x/y, capacities and instances for services, and weighted directed connections forming a connected acyclic graph. Resets simulation history and resilience state, retains SLA targets. Browser approval required.",
+      description: "Replace the local simulation with a complete architecture. Inspect first and pass the current version. Include exactly one source, 2-40 nodes with unique ids, normalized x/y, capacities and instances for services, and weighted directed connections forming a connected acyclic graph. Resets simulation history and resilience state, retains SLA targets. Browser approval required.",
       effect: "write",
       inputSchema: {
         type: "object", additionalProperties: false, required: ["expectedVersion", "topology"],

@@ -14,7 +14,7 @@ export const topologySchema = {
         cap: { ...number(1, 200000), description: "Required for services: throughput capacity in requests per second per instance." },
         inst: { ...number(1, 24, "integer"), description: "Required for services: running instance count." },
         max: { ...number(1, 24, "integer"), description: "Optional maximum instances; defaults to 24 (database defaults to its instance count)." },
-        base: { ...number(0.1, 1000), description: "Optional unloaded processing latency in milliseconds; omit for default 10 ms. Typical simulated values 1?60 ms." },
+        base: { ...number(0.1, 1000), description: "Optional unloaded processing latency in milliseconds; omit for default 10 ms. Typical simulated values 1-60 ms." },
         hit: { ...number(0, 0.99), description: "Optional cache hit ratio, default 0.85." },
         async: { type: "boolean", description: "Optional asynchronous service; defaults to true for worker, false otherwise." },
       },

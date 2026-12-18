@@ -43,15 +43,15 @@
           <label>Type <select name="kind"></select></label>
           <label>Capacity / instance (rps) <input name="cap" type="number" min="1" max="200000" step="any" required></label>
           <label>Instances <input name="inst" type="number" min="1" max="24" required></label>
-          <label>X position (0?1) <input name="x" type="number" min="0" max="1" step="any" required></label>
-          <label>Y position (0?1) <input name="y" type="number" min="0" max="1" step="any" required></label>
+          <label>X position (0-1) <input name="x" type="number" min="0" max="1" step="any" required></label>
+          <label>Y position (0-1) <input name="y" type="number" min="0" max="1" step="any" required></label>
         </div>
         <button type="button" id="editor-update">Update node</button>
         <div class="editor-fields">
           <label>Connection <select name="edge"></select></label>
           <label>From <select name="from"></select></label>
           <label>To <select name="to"></select></label>
-          <label>Call weight (0.01?1) <input name="weight" type="number" min="0.01" max="1" step="0.01" value="1"></label>
+          <label>Call weight (0.01-1) <input name="weight" type="number" min="0.01" max="1" step="0.01" value="1"></label>
         </div>
         <div class="btns"><button type="button" id="editor-connect">Add / update connection</button><button type="button" id="editor-disconnect">Remove connection</button></div>
         <p role="status"></p>
