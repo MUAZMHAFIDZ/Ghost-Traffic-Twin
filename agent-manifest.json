@@ -1,0 +1,48 @@
+{
+  "brand": "Ghost-Traffic-Twin",
+  "networks": [
+    {
+      "name": "ghost_traffic_twin",
+      "front_man": "twin_architect",
+      "hocon": "./ghost_traffic_twin.network.json",
+      "description": "Chaos-test a microservice architecture in your browser: agents inject traffic spikes and failures, find the bottleneck, deploy resilience patterns live and lock a tested blueprint.",
+      "tags": ["agentified-website", "devops", "resilience", "chaos-engineering"],
+      "sample_queries": [
+        "Run a flash sale and tell me where the system breaks.",
+        "Fix the bottleneck so we meet the SLA at the peak, then verify it.",
+        "Kill Redis at peak traffic and adapt the design.",
+        "Lock the architecture blueprint once the SLA holds."
+      ]
+    }
+  ],
+  "llm_router": {
+    "base_url": "https://api.otari.ai/api/v1",
+    "mock": false,
+    "byok_router": "https://api.otari.ai/api/v1"
+  },
+  "allowed_peers": [],
+  "peer_policy": { "mode": "closed", "deny_origins": [], "note": "Local agents and page-local actions only." },
+  "agent_mcp": {
+    "protocol": "nsdeploy-agent-mcp/v1",
+    "network": "ghost_traffic_twin",
+    "front_man": "twin_architect",
+    "available": false,
+    "reason": "This is a static bundle; a public MCP facade requires an application host."
+  },
+  "theme": { "primary": "#0e7490" },
+  "linking": {
+    "protocol": "nsdeploy-link/v1",
+    "exports": [
+      { "network": "ghost_traffic_twin", "front_man": "twin_architect", "aliases": ["ghost_traffic_twin", "twin_architect"], "url": "ghost_traffic_twin" }
+    ],
+    "imports": [],
+    "link_updates": { "mode": "browser-local" }
+  },
+  "deployment": { "mode": "static", "self_contained_runtime": true, "browser_mock": false, "direct_byok": true, "direct_mcp_requires_cors": true, "public_mcp_facade": false },
+  "actions": {
+    "version": 1,
+    "module": "./site-actions.js",
+    "bridge": "./bridge/action-bridge.html",
+    "agentTools": ["inspect_node_queue_depth", "read_sla_targets", "inject_chaos_spike", "deploy_resilience_pattern", "rebalance_routing_weights", "lock_architecture_blueprint"]
+  }
+}

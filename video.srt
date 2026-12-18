@@ -1,0 +1,71 @@
+1
+00:00:00,000 --> 00:00:03,500
+Hi, I am Muaz.
+
+2
+00:00:03,500 --> 00:00:07,000
+This is Ghost-Traffic-Twin.
+
+3
+00:00:07,500 --> 00:00:12,500
+It is a digital twin of your architecture.
+
+4
+00:00:12,500 --> 00:00:16,000
+It runs fully in the browser.
+
+5
+00:00:16,500 --> 00:00:20,500
+Now I start a flash sale.
+
+6
+00:00:20,500 --> 00:00:24,000
+Watch the traffic.
+
+7
+00:00:24,500 --> 00:00:29,500
+The database and gateway are overloaded.
+
+8
+00:00:29,500 --> 00:00:33,500
+Errors are rising.
+
+9
+00:00:34,000 --> 00:00:41,000
+Now I ask the agents to fix it.
+
+10
+00:00:42,000 --> 00:00:47,000
+The advisor reads the queues.
+
+11
+00:00:47,500 --> 00:00:54,000
+It adds a cache and a circuit breaker.
+
+12
+00:00:55,000 --> 00:01:00,000
+Latency drops.
+
+13
+00:01:05,000 --> 00:01:10,000
+Now Redis dies at peak traffic.
+
+14
+00:01:10,500 --> 00:01:15,000
+The agents adapt again.
+
+15
+00:01:25,000 --> 00:01:30,000
+The lock cannot be undone.
+
+16
+00:01:30,000 --> 00:01:34,000
+So I confirm it myself.
+
+17
+00:01:35,000 --> 00:01:41,000
+I get a Mermaid diagram and infra config.
+
+18
+00:01:41,500 --> 00:01:44,000
+Thank you.

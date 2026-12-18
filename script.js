@@ -1,0 +1,352 @@
+// Page script: owns the simulation, draws the live topology canvas, and exposes App.page,
+// which both the page's buttons and the agents' website_* actions call.
+import { Sim, PRESETS } from "./js/sim.js";
+
+const COLORS = { ok: "#22d3ee", warn: "#fbbf24", crit: "#f43f5e", down: "#64748b", ink: "#e6edf7", mute: "#7b8aa5", panel: "#0d1020" };
+
+class Page {
+  constructor() {
+    this.sim = new Sim("ecommerce");
+    this.particles = [];
+    this.spawnAcc = {};
+    this.speed = 1;
+    this.ff = 0;
+    this.ffResolvers = [];
+    this.dom = null;
+    this.lastFrame = 0;
+    this.blueprintText = "";
+  }
+
+  // ---------- state for agents ----------
+  getState() {
+    return this.sim.readQueueDepth();
+  }
+
+  fastForward(seconds) {
+    this.sim.warm(seconds);
+  }
+
+  /** Let the simulation run `seconds` of simulated time (about 10x real time on screen). */
+  settle(seconds) {
+    if (typeof document === "undefined" || document.hidden || !this.dom) {
+      this.sim.warm(seconds);
+      return Promise.resolve();
+    }
+    return new Promise((resolve) => {
+      this.ff += seconds;
+      this.ffResolvers.push(resolve);
+      setTimeout(() => {
+        if (this.ff > 0) {
+          this.sim.warm(this.ff);
+          this.ff = 0;
+          this.ffResolvers.splice(0).forEach((r) => r());
+        }
+      }, 6000);
+    });
+  }
+
+  metricsAfter() {
+    const s = this.sim;
+    return { p99Ms: s.kpi.p99, errorPct: s.kpi.err, goodRps: s.kpi.good, offeredRps: Math.round(s.rps), slaMet: s.slaOk(), costPerHourUsd: s.kpi.cost, version: s.version };
+  }
+
+  async injectChaos(args) {
+    const r = this.sim.chaos(args);
+    if (!r.ok) { return r; }
+    await this.settle(args.kind === "traffic_spike" ? 8 : 5);
+    this.render();
+    return { ...r, after: this.getState() };
+  }
+
+  async deploy(args) {
+    const r = this.sim.deploy(args);
+    if (!r.ok) { return r; }
+    this.syncDom();
+    await this.settle(14);
+    this.render();
+    return { ...r, after: this.getState() };
+  }
+
+  async rebalance(args) {
+    const r = this.sim.rebalance(args);
+    if (!r.ok) { return r; }
+    await this.settle(10);
+    this.render();
+    return { ...r, after: this.metricsAfter() };
+  }
+
+  checkLock() {
+    return this.sim.checkLock();
+  }
+
+  lockBlueprint(args) {
+    if (args && args.expectedVersion != null && args.expectedVersion !== this.sim.version) {
+      return { ok: false, reason: `The topology changed (version ${this.sim.version}, you had ${args.expectedVersion}). Read it again.` };
+    }
+    const r = this.sim.lock();
+    if (!r.ok) { return r; }
+    const md = `# Ghost-Traffic-Twin blueprint\n\nTested peak: **${r.testedPeakRps.toLocaleString()} req/s** · p99 **${r.p99Ms} ms** · errors **${r.errorPct}%** · **$${r.costPerHourUsd}/h**\n\n## Diagram\n\n\`\`\`mermaid\n${r.mermaid}\n\`\`\`\n\n## Declarative config\n\n\`\`\`yaml\n${r.yaml}\n\`\`\`\n`;
+    this.blueprintText = md;
+    this.download("ghost-twin-blueprint.md", md);
+    this.syncDom();
+    return { ok: true, testedPeakRps: r.testedPeakRps, p99Ms: r.p99Ms, errorPct: r.errorPct, costPerHourUsd: r.costPerHourUsd, downloaded: "ghost-twin-blueprint.md", mermaid: r.mermaid };
+  }
+
+  download(name, text) {
+    if (typeof document === "undefined") { return; }
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([text], { type: "text/markdown" }));
+    a.download = name;
+    document.body.append(a);
+    a.click();
+    a.remove();
+  }
+
+  loadPreset(id) {
+    this.sim.load(id);
+    this.particles = [];
+    this.blueprintText = "";
+    this.syncDom();
+    this.render();
+  }
+
+  // ---------- UI ----------
+  mount() {
+    const $ = (s) => document.querySelector(s);
+    this.dom = { canvas: $("#twin-canvas"), spark: $("#twin-spark"), log: $("#twin-log"), kpis: $("#twin-kpis"), preset: $("#twin-preset") };
+    this.ctx = this.dom.canvas.getContext("2d");
+    this.sctx = this.dom.spark.getContext("2d");
+    const on = (sel, fn) => $(sel).addEventListener("click", fn);
+    on("#b-flash", () => this.injectChaos({ kind: "traffic_spike" }));
+    on("#b-ddos", () => this.injectChaos({ kind: "traffic_spike", rps: this.sim.flashRps * 2 }));
+    on("#b-steady", () => this.injectChaos({ kind: "steady" }));
+    on("#b-killcache", () => this.injectChaos({ kind: "kill_node", target: this.sim.node("cache") ? "cache" : "db" }));
+    on("#b-fix", () => this.autoFix());
+    on("#b-lock", () => {
+      const r = this.lockBlueprint();
+      if (!r.ok) { this.sim.log(`Lock refused: ${r.reason}`, "warn"); }
+    });
+    on("#b-reset", () => this.loadPreset(this.sim.preset));
+    this.dom.preset.innerHTML = Object.entries(PRESETS).map(([k, p]) => `<option value="${k}">${p.name}</option>`).join("");
+    this.dom.preset.addEventListener("change", (e) => this.loadPreset(e.target.value));
+    $("#sla-p99").addEventListener("change", (e) => this.sim.setSla({ p99Ms: +e.target.value }));
+    $("#sla-err").addEventListener("change", (e) => this.sim.setSla({ errorBudgetPct: +e.target.value }));
+    $("#load-rps").addEventListener("change", (e) => this.injectChaos({ kind: "traffic_spike", rps: +e.target.value }));
+    window.addEventListener("resize", () => this.resize());
+    this.resize();
+    this.syncDom();
+    requestAnimationFrame((t) => this.frame(t));
+  }
+
+  /** A fixed playbook, for visitors without an LLM key: the same methods the agents call. */
+  async autoFix() {
+    const s = this.sim;
+    const steps = [
+      { pattern: "redis_cache" }, { pattern: "retry_backoff" },
+      { pattern: "rate_limiter", target: "gateway", value: Math.round(s.targetRps * 1.3) },
+      { pattern: "autoscale", target: "gateway", value: 9 }, { pattern: "autoscale", target: "auth", value: 10 },
+      { pattern: "autoscale", target: "catalog", value: 10 }, { pattern: "autoscale", target: "checkout", value: 10 },
+      { pattern: "autoscale", target: "worker", value: 12 },
+      { pattern: "circuit_breaker", target: "db" }, { pattern: "read_replica", value: 1 },
+    ];
+    for (const st of steps) { s.deploy(st); this.syncDom(); await this.settle(2); }
+  }
+
+  syncDom() {
+    const s = this.sim;
+    document.querySelector("#sla-p99").value = s.sla.p99Ms;
+    document.querySelector("#sla-err").value = s.sla.errorBudgetPct;
+    document.querySelector("#b-lock").disabled = s.locked;
+    document.querySelector("#twin-lock").hidden = !s.locked;
+    if (s.locked) {
+      document.querySelector("#twin-lock pre").textContent = this.blueprintText;
+    }
+  }
+
+  resize() {
+    const c = this.dom.canvas;
+    const r = c.getBoundingClientRect();
+    const d = window.devicePixelRatio || 1;
+    c.width = r.width * d; c.height = r.height * d;
+    this.ctx.setTransform(d, 0, 0, d, 0, 0);
+    this.W = r.width; this.H = r.height;
+    const sp = this.dom.spark;
+    const sr = sp.getBoundingClientRect();
+    sp.width = sr.width * d; sp.height = sr.height * d;
+    this.sctx.setTransform(d, 0, 0, d, 0, 0);
+    this.SW = sr.width; this.SH = sr.height;
+  }
+
+  pos(n) {
+    return { x: 40 + n.x * (this.W - 80), y: 40 + n.y * (this.H - 80) };
+  }
+
+  frame(ts) {
+    const dtReal = Math.min(0.1, (ts - this.lastFrame) / 1000 || 0.016);
+    this.lastFrame = ts;
+    let simDt = dtReal * this.speed;
+    if (this.ff > 0) {
+      simDt = Math.min(this.ff, dtReal * 12);
+      this.ff -= simDt;
+      if (this.ff <= 0.001) {
+        this.ff = 0;
+        this.ffResolvers.splice(0).forEach((r) => r());
+      }
+    }
+    if (!this.sim.locked || this.ff > 0) {
+      for (let a = simDt; a > 0; a -= 0.1) { this.sim.step(Math.min(0.1, a)); }
+    }
+    this.stepParticles(dtReal, this.ff > 0 ? 6 : 1);
+    this.render();
+    requestAnimationFrame((t) => this.frame(t));
+  }
+
+  edgePoint(e, u) {
+    const a = this.pos(this.sim.node(e.from)), b = this.pos(this.sim.node(e.to));
+    const dx = Math.max(40, (b.x - a.x) * 0.5);
+    const c1 = { x: a.x + dx, y: a.y }, c2 = { x: b.x - dx, y: b.y };
+    const k = 1 - u;
+    return {
+      x: k * k * k * a.x + 3 * k * k * u * c1.x + 3 * k * u * u * c2.x + u * u * u * b.x,
+      y: k * k * k * a.y + 3 * k * k * u * c1.y + 3 * k * u * u * c2.y + u * u * u * b.y,
+    };
+  }
+
+  stepParticles(dt, mult) {
+    const s = this.sim;
+    for (const e of s.edges) {
+      const key = `${e.from}>${e.to}`;
+      const child = s.node(e.to);
+      const rate = Math.min(90, 6 + Math.log10(1 + e.flow) * 18) * mult;
+      this.spawnAcc[key] = (this.spawnAcc[key] || 0) + rate * dt;
+      while (this.spawnAcc[key] >= 1 && this.particles.length < 1400) {
+        this.spawnAcc[key] -= 1;
+        const bad = child.own > 0.05 && Math.random() < Math.min(1, child.own * 1.2);
+        const crawl = Math.min(1, Math.max(0.25, 1.2 - child.util * 0.6));
+        this.particles.push({ e, u: 0, v: (0.35 + Math.random() * 0.25) * crawl, bad });
+      }
+    }
+    this.particles = this.particles.filter((p) => {
+      p.u += p.v * dt * Math.min(mult, 3);
+      if (p.u >= 1) {
+        if (p.bad) { this.sparks(p); }
+        return false;
+      }
+      if (p.bad && p.u > 0.82 + (p.v * 0.1)) { this.sparks(p); return false; }
+      return true;
+    });
+    this.sp = (this.sp || []).filter((q) => (q.life -= dt) > 0);
+    this.sp.forEach((q) => { q.x += q.vx * dt; q.y += q.vy * dt; });
+  }
+
+  sparks(p) {
+    this.sp = this.sp || [];
+    const pt = this.edgePoint(p.e, Math.min(0.95, p.u));
+    for (let i = 0; i < 2 && this.sp.length < 300; i++) {
+      this.sp.push({ x: pt.x, y: pt.y, vx: (Math.random() - 0.5) * 60, vy: -Math.random() * 50, life: 0.5 });
+    }
+  }
+
+  render() {
+    const g = this.ctx, s = this.sim;
+    if (!g) { return; }
+    g.clearRect(0, 0, this.W, this.H);
+    // edges
+    for (const e of s.edges) {
+      const child = s.node(e.to);
+      const hot = child.own > 0.05;
+      g.beginPath();
+      for (let i = 0; i <= 24; i++) {
+        const pt = this.edgePoint(e, i / 24);
+        i ? g.lineTo(pt.x, pt.y) : g.moveTo(pt.x, pt.y);
+      }
+      g.strokeStyle = hot ? "rgba(244,63,94,.45)" : "rgba(130,160,220,.22)";
+      g.lineWidth = 1.4;
+      g.setLineDash(child.async ? [5, 5] : []);
+      g.stroke();
+      g.setLineDash([]);
+    }
+    // particles
+    for (const p of this.particles) {
+      const pt = this.edgePoint(p.e, p.u);
+      g.beginPath();
+      g.fillStyle = p.bad ? COLORS.crit : p.e.flow > 0 ? COLORS.ok : COLORS.mute;
+      g.shadowColor = g.fillStyle; g.shadowBlur = 8;
+      g.arc(pt.x, pt.y, p.bad ? 2.6 : 2.2, 0, 7);
+      g.fill();
+    }
+    g.shadowBlur = 0;
+    (this.sp || []).forEach((q) => { g.fillStyle = `rgba(244,63,94,${Math.max(0, q.life * 2)})`; g.fillRect(q.x, q.y, 2, 2); });
+    // nodes
+    for (const n of s.nodes) {
+      const { x, y } = this.pos(n);
+      const w = n.kind === "source" ? 76 : 138, h = 54;
+      const st = s.status(n);
+      const col = COLORS[st];
+      const pulse = st === "crit" ? 0.5 + 0.5 * Math.sin(performance.now() / 160) : 0;
+      g.save();
+      g.shadowColor = col; g.shadowBlur = st === "ok" ? 8 : 14 + pulse * 14;
+      g.fillStyle = COLORS.panel; g.strokeStyle = col; g.lineWidth = st === "ok" ? 1.2 : 2;
+      this.rr(g, x - w / 2, y - h / 2, w, h, 12); g.fill(); g.stroke();
+      g.restore();
+      g.fillStyle = COLORS.ink; g.font = "600 12px system-ui"; g.textAlign = "center";
+      g.fillText(n.label, x, y - 9);
+      g.fillStyle = COLORS.mute; g.font = "10px ui-monospace, monospace";
+      if (n.kind === "source") {
+        g.fillText(`${Math.round(s.rps).toLocaleString()} rps`, x, y + 8);
+      } else {
+        const tag = !n.up ? "DOWN" : `${n.inst}x · ρ ${Math.round(Math.min(n.util, 9.99) * 100)}% · ${Math.round(n.p99)}ms`;
+        g.fillText(tag, x, y + 6);
+        g.fillStyle = "rgba(255,255,255,.08)"; g.fillRect(x - w / 2 + 12, y + 15, w - 24, 4);
+        g.fillStyle = col; g.fillRect(x - w / 2 + 12, y + 15, (w - 24) * Math.min(1, n.util), 4);
+        const badges = [n.cb ? (n.cb === "open" ? "⚡OPEN" : n.cb === "half" ? "⚡HALF" : "⚡CB") : "", n.limit ? "⛨RL" : "", n.replicas ? `⎘${n.replicas}` : ""].filter(Boolean).join(" ");
+        if (badges) { g.fillStyle = n.cb === "open" ? COLORS.crit : "#a78bfa"; g.fillText(badges, x, y - h / 2 - 5); }
+        const dots = Math.min(14, Math.round(Math.log10(1 + n.q) * 3.4));
+        for (let i = 0; i < dots; i++) {
+          g.fillStyle = COLORS.crit; g.beginPath(); g.arc(x - w / 2 + 6 + (i % 7) * 5, y + h / 2 + 8 + Math.floor(i / 7) * 5, 1.8, 0, 7); g.fill();
+        }
+      }
+    }
+    this.renderKpis();
+    this.renderSpark();
+  }
+
+  rr(g, x, y, w, h, r) {
+    g.beginPath(); g.moveTo(x + r, y); g.arcTo(x + w, y, x + w, y + h, r); g.arcTo(x + w, y + h, x, y + h, r);
+    g.arcTo(x, y + h, x, y, r); g.arcTo(x, y, x + w, y, r); g.closePath();
+  }
+
+  renderKpis() {
+    const k = this.sim.kpi, sla = this.sim.sla, ok = this.sim.slaOk();
+    const cell = (label, val, bad) => `<div class="kpi ${bad ? "bad" : ""}"><span>${label}</span><b>${val}</b></div>`;
+    this.dom.kpis.innerHTML =
+      cell("p99 latency", `${k.p99} ms`, k.p99 > sla.p99Ms) + cell("error rate", `${k.err}%`, k.err > sla.errorBudgetPct) +
+      cell("offered", `${k.rps.toLocaleString()} rps`, false) + cell("good", `${k.good.toLocaleString()} rps`, false) +
+      cell("infra cost", `$${k.cost}/h`, false) + cell("SLA", this.sim.locked ? "LOCKED ✓" : ok ? "MET ✓" : "BREACH", !ok);
+    const rows = this.sim.events.slice(-9).reverse().map((e) => `<li class="${e.level}"><i>${e.t}s</i>${e.msg}</li>`).join("");
+    if (this.lastLog !== rows) { this.dom.log.innerHTML = rows; this.lastLog = rows; }
+  }
+
+  renderSpark() {
+    const g = this.sctx, h = this.sim.history, W = this.SW, H = this.SH;
+    g.clearRect(0, 0, W, H);
+    if (h.length < 2) { return; }
+    const max = Math.max(this.sim.sla.p99Ms * 3, ...h.map((p) => p.p99));
+    const y = (v) => H - 6 - (Math.min(v, max) / max) * (H - 12);
+    g.strokeStyle = "rgba(251,191,36,.6)"; g.setLineDash([4, 4]); g.beginPath();
+    g.moveTo(0, y(this.sim.sla.p99Ms)); g.lineTo(W, y(this.sim.sla.p99Ms)); g.stroke(); g.setLineDash([]);
+    const grad = g.createLinearGradient(0, 0, W, 0); grad.addColorStop(0, "#22d3ee"); grad.addColorStop(1, "#e879f9");
+    g.strokeStyle = grad; g.lineWidth = 2; g.beginPath();
+    h.forEach((p, i) => { const px = (i / (h.length - 1)) * W; i ? g.lineTo(px, y(p.p99)) : g.moveTo(px, y(p.p99)); });
+    g.stroke();
+    g.fillStyle = COLORS.mute; g.font = "10px ui-monospace, monospace"; g.fillText(`p99 (ms) · SLA ${this.sim.sla.p99Ms}`, 6, 11);
+  }
+}
+
+export class App {
+  static page = new Page();
+}
+
+if (typeof window !== "undefined") {
+  App.page.mount();
+}

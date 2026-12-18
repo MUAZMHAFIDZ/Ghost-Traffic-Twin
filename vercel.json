@@ -1,0 +1,12 @@
+{
+  "cleanUrls": false,
+  "headers": [
+    {
+      "source": "/(agent-manifest\\.json|agent-mcp\\.json|links\\.json|ghost_traffic_twin\\.network\\.json|\\.well-known/.*|bridge/.*|runtime/.*|js/.*|site-actions\\.js)",
+      "headers": [
+        { "key": "Access-Control-Allow-Origin", "value": "*" },
+        { "key": "Cache-Control", "value": "no-cache" }
+      ]
+    }
+  ]
+}

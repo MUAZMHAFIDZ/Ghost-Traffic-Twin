@@ -1,0 +1,515 @@
+// Ghost-Traffic-Twin: deterministic fluid queueing simulation of a microservice topology.
+// Pure logic, no DOM, so Node tests and the page share one set of rules.
+
+export const PRESETS = {
+  ecommerce: {
+    name: "E-commerce (flash sale)",
+    baseRps: 2500,
+    flashRps: 24000,
+    nodes: [
+      { id: "users", label: "Users", kind: "source", x: 0.05, y: 0.5 },
+      { id: "gateway", label: "API Gateway", kind: "gateway", cap: 4000, inst: 3, base: 4, max: 24, x: 0.2, y: 0.5 },
+      { id: "auth", label: "Auth Service", kind: "service", cap: 3000, inst: 3, base: 8, max: 24, x: 0.42, y: 0.14 },
+      { id: "catalog", label: "Catalog Service", kind: "service", cap: 2000, inst: 4, base: 15, max: 24, x: 0.42, y: 0.42 },
+      { id: "checkout", label: "Checkout Service", kind: "service", cap: 400, inst: 4, base: 40, max: 24, x: 0.42, y: 0.74 },
+      { id: "queue", label: "Order Queue (Kafka)", kind: "queue", cap: 40000, inst: 1, base: 3, max: 4, x: 0.62, y: 0.9 },
+      { id: "worker", label: "Order Worker", kind: "service", cap: 600, inst: 3, base: 60, max: 12, x: 0.8, y: 0.9, async: true },
+      { id: "db", label: "Primary DB", kind: "db", cap: 5000, inst: 1, base: 6, max: 1, x: 0.88, y: 0.44 },
+    ],
+    edges: [
+      ["users", "gateway", 1], ["gateway", "auth", 1], ["gateway", "catalog", 0.65], ["gateway", "checkout", 0.12],
+      ["catalog", "db", 0.9], ["checkout", "queue", 1], ["queue", "worker", 1], ["worker", "db", 1],
+    ],
+  },
+  ingest: {
+    name: "Telemetry ingest pipeline",
+    baseRps: 4000,
+    flashRps: 30000,
+    nodes: [
+      { id: "users", label: "Devices", kind: "source", x: 0.05, y: 0.5 },
+      { id: "gateway", label: "Ingest Gateway", kind: "gateway", cap: 5000, inst: 3, base: 3, max: 24, x: 0.22, y: 0.5 },
+      { id: "auth", label: "Device Auth", kind: "service", cap: 4000, inst: 3, base: 6, max: 24, x: 0.44, y: 0.18 },
+      { id: "catalog", label: "Config Service", kind: "service", cap: 2500, inst: 3, base: 12, max: 24, x: 0.44, y: 0.5 },
+      { id: "checkout", label: "Ingest API", kind: "service", cap: 900, inst: 4, base: 25, max: 24, x: 0.44, y: 0.82 },
+      { id: "queue", label: "Event Stream", kind: "queue", cap: 60000, inst: 1, base: 3, max: 4, x: 0.64, y: 0.82 },
+      { id: "worker", label: "Stream Processor", kind: "service", cap: 700, inst: 3, base: 50, max: 12, x: 0.8, y: 0.82, async: true },
+      { id: "db", label: "Timeseries DB", kind: "db", cap: 5000, inst: 1, base: 8, max: 1, x: 0.88, y: 0.42 },
+    ],
+    edges: [
+      ["users", "gateway", 1], ["gateway", "auth", 1], ["gateway", "catalog", 0.4], ["gateway", "checkout", 0.5],
+      ["catalog", "db", 0.9], ["checkout", "queue", 1], ["queue", "worker", 1], ["worker", "db", 1],
+    ],
+  },
+};
+
+const PRICE_PER_INST_HR = { gateway: 0.12, service: 0.08, queue: 0.4, db: 0.9, cache: 0.35 };
+const DT = 0.1;
+
+export class Sim {
+  constructor(preset = "ecommerce") {
+    this.load(preset);
+  }
+
+  load(preset) {
+    const p = PRESETS[preset];
+    if (!p) {
+      throw new Error(`Unknown preset ${preset}`);
+    }
+    this.preset = preset;
+    this.presetName = p.name;
+    this.baseRps = p.baseRps;
+    this.flashRps = p.flashRps;
+    this.nodes = p.nodes.map((n) => ({
+      ...n, up: true, slow: 1, q: 0, lam: 0, served: 0, shed: 0, dropped: 0, own: 0, util: 0, lat: n.base || 0,
+      p99: n.base || 0, S: 1, P: 0, limit: null, replicas: 0, hit: 0,
+      cb: null, cbTimer: 0, cbUntil: 0, cbFrac: 0, inflow: 0, inflowRaw: 0, bad: 0,
+    }));
+    this.edges = p.edges.map(([from, to, w]) => ({ from, to, w, flow: 0 }));
+    this.t = 0;
+    this.targetRps = this.baseRps;
+    this.rps = this.baseRps;
+    this.scenario = "steady";
+    this.retries = 2;
+    this.clientFail = 0;
+    this.replicaPct = 0;
+    this.version = 0;
+    this.locked = false;
+    this.sla = { p99Ms: 500, errorBudgetPct: 1 };
+    this.history = [];
+    this.events = [];
+    this.peakSurvived = 0;
+    this.okStreak = 0;
+    this.kpi = { p99: 0, err: 0, rps: 0, good: 0, cost: 0 };
+    this.sampleAt = 0;
+    this.log(`Loaded topology: ${p.name}`);
+    this.warm(8);
+  }
+
+  log(msg, level = "info") {
+    this.events.push({ t: +this.t.toFixed(1), msg, level });
+    if (this.events.length > 60) {
+      this.events.shift();
+    }
+  }
+
+  node(id) {
+    return this.nodes.find((n) => n.id === id);
+  }
+
+  bump() {
+    this.version += 1;
+  }
+
+  // ---- capacity ------------------------------------------------------------------
+  capacity(n) {
+    if (!n.up) {
+      return 0;
+    }
+    let cap = (n.cap * n.inst) / n.slow;
+    if (n.kind === "db" && n.replicas > 0) {
+      cap *= 1 + n.replicas * 0.9 * Math.min(1, this.replicaPct / 70);
+    }
+    return cap;
+  }
+
+  effHit(n) {
+    return n.kind === "cache" && n.up ? n.hit : 0;
+  }
+
+  edgeWeight(e) {
+    const from = this.node(e.from);
+    return from.kind === "cache" ? e.w * (1 - this.effHit(from)) : e.w;
+  }
+
+  order() {
+    const seen = new Set();
+    const out = [];
+    const visit = (id) => {
+      if (seen.has(id)) {
+        return;
+      }
+      seen.add(id);
+      for (const e of this.edges.filter((x) => x.to === id)) {
+        visit(e.from);
+      }
+      out.push(this.node(id));
+    };
+    this.nodes.forEach((n) => visit(n.id));
+    return out;
+  }
+
+  // ---- one tick -----------------------------------------------------------------
+  step(dt = DT) {
+    this.t += dt;
+    this.rps += (this.targetRps - this.rps) * Math.min(1, dt * 1.6);
+    const offered = this.rps * (1 + Math.min(this.retries * this.clientFail, this.retries));
+    const order = this.order();
+    order.forEach((n) => { n.inflow = n.kind === "source" ? offered : 0; n.inflowRaw = 0; });
+    this.edges.forEach((e) => { e.flow = 0; });
+
+    for (const n of order) {
+      const lam = n.inflow;
+      n.lam = lam;
+      if (n.kind === "source") {
+        n.served = lam; n.own = 0; n.util = 0;
+      } else {
+        const mu = this.capacity(n);
+        let admitted = lam;
+        n.shed = 0; n.dropped = 0;
+        if (n.limit != null && lam > n.limit) {
+          n.shed = lam - n.limit;
+          admitted = n.limit;
+        }
+        if (n.kind === "cache" && !n.up) {
+          // Fail-open: every request falls through to the database.
+          n.served = admitted; n.q = 0; n.own = 0; n.util = 0;
+          n.lat = 40; n.p99 = 120;
+        } else if (!n.up) {
+          n.served = 0; n.q = 0; n.dropped = admitted; n.own = lam > 0 ? 1 : 0; n.util = lam > 0 ? 9 : 0;
+          n.lat = 3000; n.p99 = 3000;
+        } else {
+          const avail = admitted + n.q / dt;
+          n.served = Math.min(avail, mu);
+          n.q = Math.max(0, n.q + (admitted - n.served) * dt);
+          const qcap = n.async ? mu * 120 : mu * 2.5;
+          if (n.q > qcap) {
+            n.dropped = (n.q - qcap) / dt;
+            n.q = qcap;
+          }
+          n.own = lam > 0 ? Math.min(1, (n.shed + n.dropped) / lam) : 0;
+          const rho = mu > 0 ? Math.min(admitted / mu, 0.97) : 0.97;
+          const wait = mu > 0 ? (n.q / mu) * 1000 : 3000;
+          n.lat = Math.min(3000, (n.base * n.slow) / (1 - rho) + wait);
+          n.p99 = Math.min(3000, n.base * 2 + 3 * (n.lat - n.base));
+          n.util = mu > 0 ? lam / mu : 9;
+        }
+      }
+      // route to children, through circuit breakers
+      for (const e of this.edges.filter((x) => x.from === n.id)) {
+        const child = this.node(e.to);
+        let pass = 1;
+        if (child.cb) {
+          pass = child.cb === "open" ? 0 : child.cb === "half" ? 0.1 : 1;
+        }
+        child.cbFrac = 1 - pass;
+        e.flow = n.served * this.edgeWeight(e) * pass;
+        child.inflow += e.flow;
+      }
+    }
+
+    // breaker state machines
+    for (const n of this.nodes) {
+      if (n.cb == null) {
+        continue;
+      }
+      if (n.cb === "closed") {
+        n.cbTimer = n.own > 0.5 ? n.cbTimer + dt : 0;
+        if (n.cbTimer > 1) {
+          n.cb = "open"; n.cbUntil = this.t + 4; n.cbTimer = 0;
+          this.log(`Circuit breaker OPEN on ${n.label} (error rate ${(n.own * 100).toFixed(0)}%)`, "warn");
+        }
+      } else if (n.cb === "open" && this.t >= n.cbUntil) {
+        n.cb = "half";
+      } else if (n.cb === "half") {
+        if (n.own < 0.2 && n.lam > 0) {
+          n.cb = "closed";
+          this.log(`Circuit breaker CLOSED on ${n.label} (recovered)`);
+        } else if (n.own >= 0.2) {
+          n.cb = "open"; n.cbUntil = this.t + 4;
+        }
+      }
+    }
+
+    // success probability and p99 along the call tree, children first
+    for (const n of [...order].reverse()) {
+      let S = 1 - n.own;
+      let childP = 0;
+      for (const e of this.edges.filter((x) => x.from === n.id)) {
+        const child = this.node(e.to);
+        const w = this.edgeWeight(e);
+        if (child.async) {
+          continue;
+        }
+        const rej = child.cbFrac;
+        const failEdge = rej * (1 - 0.6) + (1 - rej) * (1 - child.S);
+        S *= 1 - Math.min(1, w) * failEdge;
+        if (w > 0.01) {
+          childP = Math.max(childP, rej > 0.5 ? 5 : child.P);
+        }
+      }
+      n.S = S;
+      n.P = Math.min(6000, (n.p99 || 0) + childP);
+    }
+    const entry = order[0];
+    const S = entry.S;
+    this.clientFail += (1 - S - this.clientFail) * Math.min(1, dt * 2);
+    this.kpi = {
+      p99: Math.round(entry.P),
+      err: +((1 - S) * 100).toFixed(2),
+      rps: Math.round(this.rps),
+      good: Math.round(this.rps * S),
+      cost: +this.nodes.reduce((a, n) => a + (n.kind === "source" ? 0 : n.inst * (PRICE_PER_INST_HR[n.kind] || 0.08) * (n.up ? 1 : 0)), 0).toFixed(2),
+    };
+    const ok = this.slaOk();
+    this.okStreak = ok ? this.okStreak + dt : 0;
+    if (ok && this.rps > this.peakSurvived && this.okStreak > 2) {
+      this.peakSurvived = this.rps;
+    }
+    if (this.t >= this.sampleAt) {
+      this.sampleAt = this.t + 0.5;
+      this.history.push({ t: +this.t.toFixed(1), p99: this.kpi.p99, err: this.kpi.err, rps: this.kpi.rps });
+      if (this.history.length > 160) {
+        this.history.shift();
+      }
+    }
+  }
+
+  warm(seconds) {
+    for (let i = 0; i < seconds / DT; i++) {
+      this.step(DT);
+    }
+  }
+
+  slaOk() {
+    return this.kpi.p99 <= this.sla.p99Ms && this.kpi.err <= this.sla.errorBudgetPct;
+  }
+
+  status(n) {
+    if (!n.up) {
+      return "down";
+    }
+    if (n.kind === "source") {
+      return "ok";
+    }
+    if (n.own > 0.05 || n.util > 1.15 || n.p99 > 1500) {
+      return "crit";
+    }
+    if (n.util > 0.8 || n.p99 > 600) {
+      return "warn";
+    }
+    return "ok";
+  }
+
+  // ---- agent-facing views -------------------------------------------------------
+  readQueueDepth(only) {
+    const nodes = this.nodes.filter((n) => n.kind !== "source" && (!only || only.includes(n.id))).map((n) => ({
+      id: n.id, label: n.label, kind: n.kind, status: this.status(n), up: n.up,
+      instances: n.inst, maxInstances: n.max, utilizationPct: Math.round(n.util * 100),
+      queueDepth: Math.round(n.q), arrivalRps: Math.round(n.lam), capacityRps: Math.round(this.capacity(n)),
+      errorPct: +(n.own * 100).toFixed(1), p99Ms: Math.round(n.p99),
+      circuitBreaker: n.cb ? (n.cb === "closed" ? "armed" : n.cb) : "none", rateLimitRps: n.limit,
+      replicas: n.replicas, cacheHitPct: n.kind === "cache" ? Math.round(n.hit * 100) : undefined,
+    }));
+    nodes.sort((a, b) => b.utilizationPct - a.utilizationPct);
+    return {
+      topology: this.presetName, simTimeSec: +this.t.toFixed(1), scenario: this.scenario, offeredRps: Math.round(this.rps),
+      endToEnd: { p99Ms: this.kpi.p99, errorPct: this.kpi.err, goodRps: this.kpi.good, slaMet: this.slaOk() },
+      bottleneck: nodes[0] ? nodes[0].id : null, nodes, version: this.version,
+      edges: this.edges.map((e) => `${e.from}->${e.to}`),
+    };
+  }
+
+  readSla() {
+    return {
+      p99LatencyTargetMs: this.sla.p99Ms, errorBudgetPct: this.sla.errorBudgetPct,
+      currentP99Ms: this.kpi.p99, currentErrorPct: this.kpi.err, slaMet: this.slaOk(),
+      peakLoadSurvivedRps: Math.round(this.peakSurvived), baselineRps: this.baseRps, version: this.version,
+    };
+  }
+
+  // ---- chaos ----------------------------------------------------------------------
+  chaos({ kind, rps, target }) {
+    if (this.locked) {
+      return { ok: false, reason: "The architecture is locked. Reload the topology to test again." };
+    }
+    if (kind === "traffic_spike") {
+      const load = rps || this.flashRps;
+      if (load > 200000) {
+        return { ok: false, reason: "The simulator supports up to 200,000 requests per second.", field: "rps" };
+      }
+      this.targetRps = load;
+      this.scenario = load >= this.flashRps * 1.5 ? "ddos_surge" : "flash_sale";
+      this.log(`CHAOS: traffic spike to ${Math.round(load).toLocaleString()} req/s`, "crit");
+    } else if (kind === "steady") {
+      this.targetRps = this.baseRps;
+      this.scenario = "steady";
+      this.log("Traffic back to baseline");
+    } else {
+      const n = target && this.node(target);
+      if (!n || n.kind === "source") {
+        return { ok: false, reason: `Unknown node "${target}". Use an id from the topology.`, field: "target" };
+      }
+      if (kind === "kill_node") {
+        n.up = false;
+        n.q = 0;
+        this.log(`CHAOS: ${n.label} killed`, "crit");
+      } else if (kind === "restore_node") {
+        n.up = true; n.slow = 1;
+        this.log(`${n.label} restored`);
+      } else if (kind === "slow_node") {
+        n.slow = 3;
+        this.log(`CHAOS: ${n.label} degraded (3x slower)`, "warn");
+      } else {
+        return { ok: false, reason: `Unknown chaos kind "${kind}".`, field: "kind" };
+      }
+    }
+    this.bump();
+    return { ok: true, version: this.version, scenario: this.scenario, offeredRps: Math.round(this.targetRps) };
+  }
+
+  // ---- resilience patterns -------------------------------------------------------
+  deploy({ pattern, target, value }) {
+    if (this.locked) {
+      return { ok: false, reason: "The architecture is locked." };
+    }
+    const n = target ? this.node(target) : null;
+    const need = () => {
+      if (!n || n.kind === "source") {
+        return { ok: false, reason: `Pattern "${pattern}" needs a target node id (got "${target}").`, field: "target" };
+      }
+      return null;
+    };
+    let res;
+    if (pattern === "redis_cache") {
+      if (this.node("cache")) {
+        const c = this.node("cache");
+        if (!c.up) { c.up = true; this.log("Redis cache restarted", "info"); this.bump(); return { ok: true, note: "Cache node revived.", version: this.version }; }
+        return { ok: false, reason: "A cache already exists in front of the database." };
+      }
+      const into = this.edges.find((e) => e.to === "db" && e.from === "catalog");
+      if (!into) {
+        return { ok: false, reason: "No read path into the database to cache." };
+      }
+      const cache = {
+        id: "cache", label: "Redis Cache", kind: "cache", cap: 60000, inst: 2, base: 1.5, max: 6,
+        x: 0.65, y: 0.4, up: true, slow: 1, q: 0, lam: 0, served: 0, shed: 0, dropped: 0, own: 0, util: 0, lat: 1.5,
+        p99: 3, S: 1, P: 0, limit: null, replicas: 0, hit: 0.85, cb: null, cbTimer: 0, cbUntil: 0, cbFrac: 0, inflow: 0, inflowRaw: 0, bad: 0,
+      };
+      this.nodes.push(cache);
+      this.edges.splice(this.edges.indexOf(into), 1, { from: "catalog", to: "cache", w: 1, flow: 0 }, { from: "cache", to: "db", w: into.w, flow: 0 });
+      this.log("DEPLOY: Redis cache inserted between Catalog and DB (85% hit rate)", "ok");
+      res = { ok: true, note: "Cache inserted on the catalog read path with an 85% hit rate." };
+    } else if (pattern === "rate_limiter") {
+      const bad = need() || (value == null || value < 100 ? { ok: false, reason: "value must be the allowed requests per second (at least 100).", field: "value" } : null);
+      if (bad) { return bad; }
+      n.limit = value;
+      this.log(`DEPLOY: rate limiter ${Math.round(value).toLocaleString()} rps on ${n.label}`, "ok");
+      res = { ok: true, note: `${n.label} now admits at most ${Math.round(value)} req/s and sheds the rest with 429.` };
+    } else if (pattern === "circuit_breaker") {
+      const bad = need();
+      if (bad) { return bad; }
+      n.cb = "closed";
+      this.log(`DEPLOY: circuit breaker + stale fallback on calls to ${n.label}`, "ok");
+      res = { ok: true, note: `Calls to ${n.label} are now wrapped: opens at >50% errors for 1s, serves a stale fallback to 60% of rejected calls, probes after 4s.` };
+    } else if (pattern === "read_replica") {
+      const db = this.nodes.find((x) => x.kind === "db");
+      const count = Math.min(3, Math.max(1, Math.round(value || 1)));
+      if (db.replicas >= 3) {
+        return { ok: false, reason: "Already at the maximum of 3 read replicas." };
+      }
+      db.replicas = Math.min(3, db.replicas + count);
+      if (this.replicaPct === 0) {
+        this.replicaPct = 70;
+      }
+      this.log(`DEPLOY: ${db.replicas} read replica(s) on ${db.label}, ${this.replicaPct}% of reads routed there`, "ok");
+      res = { ok: true, note: `${db.label} now has ${db.replicas} read replica(s).` };
+    } else if (pattern === "autoscale") {
+      const bad = need();
+      if (bad) { return bad; }
+      const want = Math.round(value || 0);
+      if (want < 1) { return { ok: false, reason: "value must be the desired instance count.", field: "value" }; }
+      if (n.kind === "db") { return { ok: false, reason: "The database does not autoscale; use read_replica." }; }
+      const next = Math.min(n.max, want);
+      this.log(`DEPLOY: ${n.label} scaled ${n.inst} -> ${next} instances`, "ok");
+      n.inst = next;
+      res = { ok: true, note: next < want ? `Capped at ${n.max} instances.` : `${n.label} runs ${next} instances.` };
+    } else if (pattern === "retry_backoff") {
+      this.retries = 0.4;
+      this.log("DEPLOY: exponential backoff + jitter on client retries (retry storm damped)", "ok");
+      res = { ok: true, note: "Clients now retry with backoff and jitter: retry amplification cut from 3x to 1.4x." };
+    } else {
+      return { ok: false, reason: `Unknown pattern "${pattern}".`, field: "pattern" };
+    }
+    this.bump();
+    return { ...res, version: this.version };
+  }
+
+  rebalance({ replicaReadPct }) {
+    const db = this.nodes.find((x) => x.kind === "db");
+    if (!db.replicas) {
+      return { ok: false, reason: "No read replica exists yet. Deploy read_replica first." };
+    }
+    if (replicaReadPct < 0 || replicaReadPct > 100) {
+      return { ok: false, reason: "replicaReadPct must be 0 to 100.", field: "replicaReadPct" };
+    }
+    this.replicaPct = replicaReadPct;
+    this.log(`ROUTING: ${replicaReadPct}% of DB reads shifted to replicas`, "ok");
+    this.bump();
+    return { ok: true, replicaReadPct, version: this.version };
+  }
+
+  setSla({ p99Ms, errorBudgetPct }) {
+    if (p99Ms != null) { this.sla.p99Ms = Math.min(5000, Math.max(20, p99Ms)); }
+    if (errorBudgetPct != null) { this.sla.errorBudgetPct = Math.min(20, Math.max(0.01, errorBudgetPct)); }
+    this.bump();
+  }
+
+  // ---- lock ----------------------------------------------------------------------
+  checkLock() {
+    if (this.locked) { return { ok: false, reason: "The blueprint is already locked." }; }
+    if (!this.slaOk()) {
+      return { ok: false, reason: `The SLA is not met right now (p99 ${this.kpi.p99} ms vs ${this.sla.p99Ms} ms, errors ${this.kpi.err}% vs ${this.sla.errorBudgetPct}%). Fix the bottleneck first.` };
+    }
+    if (this.okStreak < 3) {
+      return { ok: false, reason: "The SLA has not held for 3 simulated seconds yet. Wait for the system to settle." };
+    }
+    if (this.peakSurvived < this.baseRps * 3) {
+      return { ok: false, reason: `The design was never proven under load. Survive a spike of at least ${this.baseRps * 3} req/s first (best so far ${Math.round(this.peakSurvived)}).` };
+    }
+    return { ok: true };
+  }
+
+  lock() {
+    const check = this.checkLock();
+    if (!check.ok) { return check; }
+    this.locked = true;
+    this.bump();
+    this.log("LOCKED: architecture blueprint generated", "ok");
+    return { ok: true, ...this.blueprint() };
+  }
+
+  blueprint() {
+    const real = this.nodes.filter((n) => n.kind !== "source");
+    const id = (s) => s.replace(/[^a-z0-9]/gi, "_");
+    const mm = ["flowchart LR"];
+    for (const n of this.nodes) {
+      const extra = n.kind === "source" ? "" : `<br/>${n.inst}x ${Math.round(n.cap)} rps` + (n.limit ? `<br/>limit ${Math.round(n.limit)}` : "") + (n.cb ? "<br/>circuit breaker" : "") + (n.replicas ? `<br/>${n.replicas} read replicas` : "");
+      mm.push(`  ${id(n.id)}["${n.label}${extra}"]`);
+    }
+    for (const e of this.edges) {
+      mm.push(`  ${id(e.from)} ${this.node(e.to).async ? "-.->" : "-->"} ${id(e.to)}`);
+    }
+    const yaml = [
+      "# Generated by Ghost-Traffic-Twin. Declarative description of the tested topology.",
+      "apiVersion: ghost-twin/v1",
+      "kind: ArchitectureBlueprint",
+      `metadata:\n  topology: "${this.presetName}"\n  testedPeakRps: ${Math.round(this.peakSurvived)}`,
+      `sla:\n  p99LatencyMs: ${this.sla.p99Ms}\n  errorBudgetPercent: ${this.sla.errorBudgetPct}`,
+      "services:",
+      ...real.map((n) => [
+        `  - name: ${n.id}`, `    kind: ${n.kind}`, `    replicas: ${n.inst}`, `    capacityRpsPerReplica: ${Math.round(n.cap)}`,
+        n.limit ? `    rateLimitRps: ${Math.round(n.limit)}` : null,
+        n.cb ? "    circuitBreaker: { errorThreshold: 0.5, openSeconds: 4, fallback: stale }" : null,
+        n.kind === "cache" ? `    expectedHitRatio: ${n.hit}` : null,
+        n.replicas ? `    readReplicas: ${n.replicas}\n    replicaReadPercent: ${this.replicaPct}` : null,
+      ].filter(Boolean).join("\n")),
+      `clientPolicy:\n  retries: ${this.retries <= 0.5 ? "exponential-backoff-with-jitter" : "naive"}`,
+      "routes:",
+      ...this.edges.map((e) => `  - { from: ${e.from}, to: ${e.to}, weight: ${e.w}${this.node(e.to).async ? ", async: true" : ""} }`),
+    ].join("\n");
+    return {
+      mermaid: mm.join("\n"), yaml, testedPeakRps: Math.round(this.peakSurvived),
+      costPerHourUsd: this.kpi.cost, p99Ms: this.kpi.p99, errorPct: this.kpi.err,
+    };
+  }
+}
