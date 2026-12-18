@@ -2,6 +2,8 @@
 // which both the page's buttons and the agents' website_* actions call.
 import { Sim, PRESETS } from "./js/sim.js";
 import { TopologyEditor } from "./js/topology-editor.js";
+import { estimateSizing } from "./js/sizing.js";
+import { SizingPanel } from "./js/sizing-panel.js";
 
 const COLORS = { ok: "#22d3ee", warn: "#fbbf24", crit: "#fb7185", down: "#64748b", ink: "#e6edf7", mute: "#9cacc5", panel: "#0d1020" };
 
@@ -52,13 +54,31 @@ class Page {
 
   metricsAfter() {
     const s = this.sim;
-    return { p99Ms: s.kpi.p99, errorPct: s.kpi.err, goodRps: s.kpi.good, offeredRps: Math.round(s.rps), slaMet: s.slaOk(), costPerHourUsd: s.kpi.cost, version: s.version };
+    return { p99Ms: s.kpi.p99, errorPct: s.kpi.err, goodRps: s.kpi.good, offeredRps: Math.round(s.rps), slaMet: s.slaOk(), costPerHourUsd: s.sizing().totals.hourlyUsd, version: s.version,
+      p99TargetMs: s.sla.p99Ms, errorBudgetPct: s.sla.errorBudgetPct };
+  }
+
+  sizingSnapshot(label) {
+    return { label, nodes: this.sim.nodes.map(({ id, label, kind, technology, cap, inst, replicas }) =>
+      ({ id, label, kind, technology, cap, inst, replicas })), metrics: this.metricsAfter() };
+  }
+
+  sizingComparison() {
+    const baseline = this.sizingBefore;
+    if (!baseline) return null;
+    if (baseline.pricing !== this.sim.pricing) {
+      baseline.pricing = this.sim.pricing;
+      baseline.totals = estimateSizing(baseline.nodes, baseline.pricing).totals;
+    }
+    return { label: baseline.label, before: { totals: baseline.totals, metrics: { ...baseline.metrics, costPerHourUsd: baseline.totals.hourlyUsd } },
+      after: { totals: this.sim.sizing().totals, metrics: this.metricsAfter() } };
   }
 
   async injectChaos(args) {
     if (this.editor?.draft) return { ok: false, reason: "Apply or cancel the topology draft first." };
     const r = this.sim.chaos(args);
     if (!r.ok) { return r; }
+    this.syncDom();
     await this.settle(args.kind === "traffic_spike" ? 8 : 5);
     this.render();
     return { ...r, after: this.getState() };
@@ -66,8 +86,10 @@ class Page {
 
   async deploy(args) {
     if (this.editor?.draft) return { ok: false, reason: "Apply or cancel the topology draft first." };
+    const before = this.sizingSnapshot("Before " + args.pattern.replaceAll("_", " "));
     const r = this.sim.deploy(args);
     if (!r.ok) { return r; }
+    this.sizingBefore = before;
     this.particles = []; this.spawnAcc = {};
     this.syncDom();
     await this.settle(14);
@@ -75,10 +97,26 @@ class Page {
     return { ...r, after: this.getState() };
   }
 
+  async applyBudgetPlan(args) {
+    if (this.editor?.draft || this.autoFixRunning) return { ok: false, reason: "Finish the draft or Auto-fix before applying the plan." };
+    const before = this.sizingSnapshot("Before budget optimization");
+    const result = this.sim.applyBudgetPlan(args);
+    if (!result.ok) return result;
+    this.sizingBefore = before;
+    this.particles = []; this.spawnAcc = {};
+    this.syncDom();
+    await this.settle(20);
+    this.render();
+    return { ...result, after: this.getState(), sizing: this.sim.sizing(),
+      interrupted: this.sim.version !== result.version };
+  }
+
   async rebalance(args) {
     if (this.editor?.draft) return { ok: false, reason: "Apply or cancel the topology draft first." };
+    const before = this.sizingSnapshot("Before routing change");
     const r = this.sim.rebalance(args);
     if (!r.ok) { return r; }
+    this.sizingBefore = before;
     await this.settle(10);
     this.render();
     return { ...r, after: this.metricsAfter() };
@@ -96,11 +134,15 @@ class Page {
     }
     const r = this.sim.lock();
     if (!r.ok) { return r; }
-    const md = `# Ghost-Traffic-Twin blueprint\n\nTested peak: **${r.testedPeakRps.toLocaleString()} req/s** · p99 **${r.p99Ms} ms** · errors **${r.errorPct}%** · **$${r.costPerHourUsd}/h**\n\n## Diagram\n\n\`\`\`mermaid\n${r.mermaid}\n\`\`\`\n\n## Declarative config\n\n\`\`\`yaml\n${r.yaml}\n\`\`\`\n`;
-    this.blueprintText = md;
-    this.download("ghost-twin-blueprint.md", md);
+    const md = `# Ghost-Traffic-Twin blueprint\n\nTested peak: **${r.testedPeakRps.toLocaleString()} req/s** · p99 **${r.p99Ms} ms** · errors **${r.errorPct}%** · estimated **$${r.costPerHourUsd.toFixed(2)}/h** · **$${r.sizing.totals.monthlyUsd.toFixed(2)}/mo**\n\n## Diagram\n\n\`\`\`mermaid\n${r.mermaid}\n\`\`\`\n\n## Declarative config\n\n\`\`\`yaml\n${r.yaml}\n\`\`\`\n`;
+    this.blueprintText = md + "\n## Infrastructure sizing and cost (illustrative USD)\n\n"
+      + "The estimates, unit rates, sizing profiles and budget use the assumptions below.\n\n"
+      + "```json\n" + JSON.stringify(r.sizing, null, 2) + "\n```\n";
+    this.download("ghost-twin-blueprint.md", this.blueprintText);
     this.syncDom();
-    return { ok: true, testedPeakRps: r.testedPeakRps, p99Ms: r.p99Ms, errorPct: r.errorPct, costPerHourUsd: r.costPerHourUsd, downloaded: "ghost-twin-blueprint.md", mermaid: r.mermaid };
+    return { ok: true, testedPeakRps: r.testedPeakRps, p99Ms: r.p99Ms, errorPct: r.errorPct, costPerHourUsd: r.costPerHourUsd,
+      costPerMonthUsd: r.sizing.totals.monthlyUsd, resources: r.sizing.totals, budget: r.sizing.budget,
+      downloaded: "ghost-twin-blueprint.md", mermaid: r.mermaid };
   }
 
   download(name, text) {
@@ -115,8 +157,10 @@ class Page {
 
   replaceTopology(args, manual = false) {
     if (this.editor?.draft && !manual) return { ok: false, reason: "Finish or cancel the manual topology draft first." };
+    const before = this.sizingSnapshot("Before topology replacement");
     const r = this.sim.replaceTopology(args);
     if (!r.ok) return r;
+    this.sizingBefore = before;
     this.clearVisualState();
     this.syncDom();
     this.render();
@@ -134,6 +178,7 @@ class Page {
   }
 
   loadPreset(id) {
+    this.sizingBefore = this.sizingSnapshot("Before template / reset");
     this.editor?.close();
     this.sim.load(id);
     this.clearVisualState();
@@ -160,6 +205,7 @@ class Page {
     on("#b-reset", () => this.loadPreset(this.sim.preset));
     this.dom.preset.innerHTML = Object.entries(PRESETS).map(([k, p]) => `<option value="${k}">${p.name}</option>`).join("");
     this.editor = new TopologyEditor(this);
+    this.sizingPanel = new SizingPanel(this);
     this.dom.preset.addEventListener("change", (e) => this.loadPreset(e.target.value));
     $("#sla-p99").addEventListener("change", (e) => this.sim.setSla({ p99Ms: +e.target.value }));
     $("#sla-err").addEventListener("change", (e) => this.sim.setSla({ errorBudgetPct: +e.target.value }));
@@ -185,6 +231,7 @@ class Page {
     if (s.locked || this.editor?.draft || this.autoFixRunning) return;
     this.autoFixRunning = true;
     const before = this.metricsAfter();
+    this.sizingBefore = this.sizingSnapshot("Before Auto-fix");
     const result = document.querySelector("#twin-comparison");
     result.hidden = false;
     result.textContent = "Running the deterministic resilience playbook…";
@@ -251,7 +298,7 @@ class Page {
     this.ctx.setTransform(d, 0, 0, d, 0, 0);
     this.W = r.width; this.H = r.height;
     if (this.editor?.draft) this.editor.dirty = true;
-    document.querySelector(".canvas-pan").hidden = !this.editor?.draft || r.width <= c.parentElement.clientWidth;
+    document.querySelector(".canvas-pan").hidden = r.width <= c.parentElement.clientWidth;
     const sp = this.dom.spark;
     const sr = sp.getBoundingClientRect();
     sp.width = sr.width * d; sp.height = sr.height * d;
@@ -288,6 +335,7 @@ class Page {
     if (ts - this.lastMetricsRender >= 200) {
       this.renderKpis();
       this.renderSpark();
+      this.sizingPanel.render();
       this.lastMetricsRender = ts;
     }
     requestAnimationFrame((t) => this.frame(t));
@@ -390,15 +438,22 @@ class Page {
       this.rr(g, x - w / 2, y - h / 2, w, h, 12); g.fill(); g.stroke();
       g.restore();
       g.fillStyle = COLORS.ink; g.font = "600 12px system-ui"; g.textAlign = "center";
-      g.fillText(n.label, x, y - 9, w - 12);
+      const showTechnology = n.kind !== "source" && n.technology && n.technology !== "Generic";
+      g.fillText(n.label, x, y - (showTechnology ? 13 : 9), w - 12);
       g.fillStyle = COLORS.mute; g.font = "10px ui-monospace, monospace";
       if (n.kind === "source") {
         g.fillText(`${Math.round(s.rps).toLocaleString()} rps`, x, y + 8);
       } else {
+        if (showTechnology) {
+          g.font = "10px system-ui";
+          g.fillText(n.technology, x, y - 1, w - 12);
+          g.font = "10px ui-monospace, monospace";
+        }
         const tag = !n.up ? "DOWN" : `${n.inst}x · ρ ${Math.round(Math.min(n.util, 9.99) * 100)}% · ${Math.round(n.p99)}ms`;
-        g.fillText(tag, x, y + 6);
-        g.fillStyle = "rgba(255,255,255,.08)"; g.fillRect(x - w / 2 + 12, y + 15, w - 24, 4);
-        g.fillStyle = col; g.fillRect(x - w / 2 + 12, y + 15, (w - 24) * Math.min(1, n.util), 4);
+        g.fillText(tag, x, y + (showTechnology ? 11 : 6), w - 12);
+        const barY = y + (showTechnology ? 18 : 15);
+        g.fillStyle = "rgba(255,255,255,.08)"; g.fillRect(x - w / 2 + 12, barY, w - 24, 4);
+        g.fillStyle = col; g.fillRect(x - w / 2 + 12, barY, (w - 24) * Math.min(1, n.util), 4);
         const badges = [n.cb ? (n.cb === "open" ? "⚡OPEN" : n.cb === "half" ? "⚡HALF" : "⚡CB") : "", n.limit ? "⛨RL" : "", n.replicas ? `⎘${n.replicas}` : ""].filter(Boolean).join(" ");
         if (badges) { g.fillStyle = n.cb === "open" ? COLORS.crit : "#a78bfa"; g.fillText(badges, x, y - h / 2 - 5); }
         const dots = Math.min(14, Math.round(Math.log10(1 + n.q) * 3.4));
@@ -420,7 +475,7 @@ class Page {
     const kpis =
       cell("p99 latency", `${k.p99} ms`, k.p99 > sla.p99Ms) + cell("error rate", `${k.err}%`, k.err > sla.errorBudgetPct) +
       cell("offered", `${k.rps.toLocaleString()} rps`, false) + cell("good", `${k.good.toLocaleString()} rps`, false) +
-      cell("infra cost", `$${k.cost}/h`, false) + cell("SLA", this.sim.locked ? "LOCKED ✓" : ok ? "MET ✓" : "BREACH", !ok);
+      cell("est. infra cost", `$${this.sim.sizing().totals.hourlyUsd.toFixed(2)}/h`, false) + cell("SLA", this.sim.locked ? "LOCKED ✓" : ok ? "MET ✓" : "BREACH", !ok);
     if (this.lastKpis !== kpis) { this.dom.kpis.innerHTML = kpis; this.lastKpis = kpis; }
     const events = this.sim.events.slice(-9).reverse();
     const key = JSON.stringify(events);

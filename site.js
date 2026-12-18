@@ -18,7 +18,7 @@ export class AssistantMount {
   /**
    * The first chat message once the visitor has a key: what the assistant can do here.
    */
-  static GREETING = "Hi, I am the Ghost-Traffic-Twin crew. Describe an architecture to build, or tell me to run a flash sale, kill a node, find the bottleneck or fix it, and I will do it live on the twin above. I can lock the tested blueprint once the SLA holds.";
+  static GREETING = "Hi, I am the Ghost-Traffic-Twin crew. Describe an architecture to build, run a flash sale, find the bottleneck, or ask for a budget optimization. I can test scaling options and propose a change for your approval, then lock the tested blueprint once the SLA holds.";
 
   /**
    * The confirmation dialog's words for each irreversible action. Name each button after
@@ -31,6 +31,12 @@ export class AssistantMount {
       sentence: "The proposed architecture will replace the running simulation and reset its test history and resilience settings. SLA targets are retained.",
       confirm: "Apply proposed topology",
       decline: "Keep current topology",
+    },
+    "apply_budget_plan": {
+      title: "Apply tested budget plan?",
+      sentence: "The twin will re-test the combined scaling proposal against your SLA, then update the local simulation if the test qualifies.",
+      confirm: "Approve budget plan",
+      decline: "Keep current scaling",
     },
     "lock_architecture_blueprint": {
       title: "Lock this architecture?",
@@ -230,6 +236,19 @@ export class AssistantMount {
         "Baseline / peak": p.baseRps + " / " + p.flashRps + " rps",
       };
     }
+    if (action === "apply_budget_plan") {
+      const sim = App.page.sim;
+      return {
+        "Current monthly estimate": "$" + sim.sizing().totals.monthlyUsd.toFixed(2),
+        "Monthly budget": "$" + sim.pricing.budget.toFixed(2),
+        "Target load": sim.targetRps.toLocaleString() + " rps",
+        "Requested changes": args.changes.map(({ target, instances }) => {
+          const n = sim.node(target);
+          return `${n?.label ?? target}: ${n?.inst ?? "?"} → ${instances}`;
+        }).join(", "),
+        "SLA targets": `${sim.sla.p99Ms} ms / ${sim.sla.errorBudgetPct}% errors`,
+      };
+    }
     if (action === "lock_architecture_blueprint") {
       const check = App.page.checkLock();
       if (!check.ok) {
@@ -240,7 +259,7 @@ export class AssistantMount {
         "Tested peak load": `${Math.round(App.page.sim.peakSurvived).toLocaleString()} req/s`,
         "p99 latency": `${k.p99} ms (target ${App.page.sim.sla.p99Ms} ms)`,
         "Error rate": `${k.err}% (budget ${App.page.sim.sla.errorBudgetPct}%)`,
-        "Infra cost": `$${k.cost} per hour`,
+        "Infra cost": `$${k.cost.toFixed(2)} per hour`,
         "Output": "ghost-twin-blueprint.md (Mermaid + declarative config)",
       };
     }

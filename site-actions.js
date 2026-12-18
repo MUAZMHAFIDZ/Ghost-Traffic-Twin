@@ -11,6 +11,7 @@ class SiteActions {
     actions.register(SiteActions.readSla());
     actions.register(SiteActions.chaos());
     actions.register(SiteActions.deploy());
+    actions.register(SiteActions.applyBudgetPlan());
     actions.register(SiteActions.rebalance());
     actions.register(SiteActions.lock());
   }
@@ -18,7 +19,7 @@ class SiteActions {
   static replaceTopology() {
     return {
       name: "replace_topology",
-      description: "Replace the local simulation with a complete architecture. Inspect first and pass the current version. Include exactly one source, 2-40 nodes with unique ids, normalized x/y, capacities and instances for services, and weighted directed connections forming a connected acyclic graph. Resets simulation history and resilience state, retains SLA targets. Browser approval required.",
+      description: "Replace the local simulation with a complete architecture. Inspect first and pass the current version. Include exactly one source, 2-40 nodes with unique ids, normalized x/y, capacities and instances for services, optional technology/language/framework metadata, and weighted directed connections forming a connected acyclic graph. Resets simulation history and resilience state, retains SLA targets. Browser approval required.",
       effect: "write",
       inputSchema: {
         type: "object", additionalProperties: false, required: ["expectedVersion", "topology"],
@@ -31,11 +32,13 @@ class SiteActions {
   static inspect() {
     return {
       name: "inspect_node_queue_depth",
-      description: "Read live node saturation, queues, arrival/capacity rps, errors, latency, scaling and resilience state, plus end-to-end metrics, offered load and bottleneck. Set includeArchitecture true to obtain the full editable architecture including source, positions and weights. Read before diagnosis or when fresh details are needed; successful chaos and deploy receipts already include settled state. Changes nothing.",
+      description: "Read live node saturation, queues, arrival/capacity rps, errors, latency, scaling and resilience state, plus end-to-end metrics, offered load and bottleneck. Set includeArchitecture true for the full editable architecture. Set includeSizing true for per-service resources, illustrative pricing, budget and last architecture comparison. Set evaluateSavings true to test independent lower-cost options and a bounded combined budget plan on local copies at target load, with a cache outage comparison when applicable. Changes nothing.",
       effect: "read",
       inputSchema: {
         type: "object", additionalProperties: false,
-        properties: { nodes: { type: "array", items: { type: "string" }, description: "Optional node ids to limit the answer; omit for all nodes." }, includeArchitecture: { type: "boolean", description: "Include full architecture for construction or editing." } },
+        properties: { nodes: { type: "array", items: { type: "string" }, description: "Optional node ids to limit the queue metrics; omit for all nodes." }, includeArchitecture: { type: "boolean", description: "Include full architecture for construction or editing." },
+          includeSizing: { type: "boolean", description: "Include resource estimates, pricing, budget and before/current comparison." },
+          evaluateSavings: { type: "boolean", description: "Run 20-second independent and cumulative scaling trials, including a tested budget plan and cache outage comparison when applicable. Includes sizing; no live mutation." } },
       },
       execute: (args) => {
         const s = App.page.getState();
@@ -43,6 +46,11 @@ class SiteActions {
           s.nodes = s.nodes.filter((n) => args.nodes.includes(n.id));
         }
         if (args?.includeArchitecture) s.architecture = App.page.sim.topology();
+        if (args?.includeSizing || args?.evaluateSavings) {
+          s.sizing = App.page.sim.sizing();
+          s.sizingComparison = App.page.sizingComparison();
+        }
+        if (args?.evaluateSavings) s.savings = App.page.sim.savingsTrials();
         return s;
       },
     };
@@ -102,6 +110,26 @@ class SiteActions {
         properties: { replicaReadPct: { type: "integer", minimum: 0, maximum: 100, description: "Percent of DB reads sent to replicas." } },
       },
       execute: (args) => App.page.rebalance(args),
+    };
+  }
+
+  static applyBudgetPlan() {
+    return {
+      name: "apply_budget_plan",
+      description: "Apply the version-checked combined scaling changes returned by inspect with evaluateSavings true. Re-tests the full combination for stable SLA at target load and positive savings before changing the local simulation. Preserves at least two instances per reduced non-database service and all database replicas. Only call when the visitor explicitly asks to apply savings; browser approval is required.",
+      effect: "write",
+      inputSchema: {
+        type: "object", additionalProperties: false, required: ["expectedVersion", "changes"],
+        properties: {
+          expectedVersion: { type: "integer", minimum: 0 },
+          changes: { type: "array", minItems: 1, maxItems: 12, items: {
+            type: "object", additionalProperties: false, required: ["target", "instances"],
+            properties: { target: { type: "string", minLength: 1, maxLength: 40 },
+              instances: { type: "integer", minimum: 2, maximum: 24 } },
+          } },
+        },
+      },
+      execute: args => App.page.applyBudgetPlan(args),
     };
   }
 

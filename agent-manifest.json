@@ -12,6 +12,7 @@
         "Run a flash sale and tell me where the system breaks.",
         "Fix the bottleneck so we meet the SLA at the peak, then verify it.",
         "Kill Redis at peak traffic and adapt the design.",
+        "Estimate infrastructure costs and suggest budget-friendly scaling while meeting the SLA.",
         "Lock the architecture blueprint once the SLA holds."
       ]
     }
@@ -44,6 +45,6 @@
     "version": 1,
     "module": "./site-actions.js",
     "bridge": "./bridge/action-bridge.html",
-    "agentTools": ["inspect_node_queue_depth", "read_sla_targets", "inject_chaos_spike", "deploy_resilience_pattern", "rebalance_routing_weights", "lock_architecture_blueprint", "replace_topology"]
+    "agentTools": ["inspect_node_queue_depth", "read_sla_targets", "inject_chaos_spike", "deploy_resilience_pattern", "rebalance_routing_weights", "lock_architecture_blueprint", "replace_topology", "apply_budget_plan"]
   }
 }

@@ -1,4 +1,5 @@
 import { validateTopology } from "./topology.js";
+import { DEFAULT_PRICING, estimateSizing, validatePricing } from "./sizing.js";
 
 // Ghost-Traffic-Twin: deterministic fluid queueing simulation of a microservice topology.
 // Pure logic, no DOM, so Node tests and the page share one set of rules.
@@ -9,14 +10,14 @@ export const PRESETS = {
     baseRps: 2500,
     flashRps: 24000,
     nodes: [
-      { id: "users", label: "Users", kind: "source", x: 0.05, y: 0.5 },
-      { id: "gateway", label: "API Gateway", kind: "gateway", cap: 4000, inst: 3, base: 4, max: 24, x: 0.2, y: 0.5 },
-      { id: "auth", label: "Auth Service", kind: "service", cap: 3000, inst: 3, base: 8, max: 24, x: 0.42, y: 0.14 },
-      { id: "catalog", label: "Catalog Service", kind: "service", cap: 2000, inst: 4, base: 15, max: 24, x: 0.42, y: 0.42 },
-      { id: "checkout", label: "Checkout Service", kind: "service", cap: 400, inst: 4, base: 40, max: 24, x: 0.42, y: 0.74 },
-      { id: "queue", label: "Order Queue (Kafka)", kind: "queue", cap: 40000, inst: 1, base: 3, max: 4, x: 0.62, y: 0.9 },
-      { id: "worker", label: "Order Worker", kind: "service", cap: 600, inst: 3, base: 60, max: 12, x: 0.8, y: 0.9, async: true },
-      { id: "db", label: "Primary DB", kind: "db", cap: 5000, inst: 1, base: 6, max: 1, x: 0.88, y: 0.44 },
+      { id: "users", label: "Users", kind: "source", x: 0.035, y: 0.5 },
+      { id: "gateway", label: "API Gateway", kind: "gateway", technology: "NGINX", cap: 4000, inst: 3, base: 4, max: 24, x: 0.21, y: 0.5 },
+      { id: "auth", label: "Auth Service", kind: "service", technology: "Java / Spring Boot", cap: 3000, inst: 3, base: 8, max: 24, x: 0.42, y: 0.14 },
+      { id: "catalog", label: "Catalog Service", kind: "service", technology: "Go / Gin", cap: 2000, inst: 4, base: 15, max: 24, x: 0.42, y: 0.42 },
+      { id: "checkout", label: "Checkout Service", kind: "service", technology: "Node.js / NestJS", cap: 400, inst: 4, base: 40, max: 24, x: 0.42, y: 0.74 },
+      { id: "queue", label: "Order Queue (Kafka)", kind: "queue", technology: "Apache Kafka", cap: 40000, inst: 1, base: 3, max: 4, x: 0.58, y: 0.9 },
+      { id: "worker", label: "Order Worker", kind: "service", technology: "Python / Celery", cap: 600, inst: 3, base: 60, max: 12, x: 0.82, y: 0.9, async: true },
+      { id: "db", label: "Primary DB", kind: "db", technology: "PostgreSQL", cap: 5000, inst: 1, base: 6, max: 1, x: 0.88, y: 0.44 },
     ],
     edges: [
       ["users", "gateway", 1], ["gateway", "auth", 1], ["gateway", "catalog", 0.65], ["gateway", "checkout", 0.12],
@@ -29,13 +30,13 @@ export const PRESETS = {
     flashRps: 30000,
     nodes: [
       { id: "users", label: "Devices", kind: "source", x: 0.05, y: 0.5 },
-      { id: "gateway", label: "Ingest Gateway", kind: "gateway", cap: 5000, inst: 3, base: 3, max: 24, x: 0.22, y: 0.5 },
-      { id: "auth", label: "Device Auth", kind: "service", cap: 4000, inst: 3, base: 6, max: 24, x: 0.44, y: 0.18 },
-      { id: "catalog", label: "Config Service", kind: "service", cap: 2500, inst: 3, base: 12, max: 24, x: 0.44, y: 0.5 },
-      { id: "checkout", label: "Ingest API", kind: "service", cap: 900, inst: 4, base: 25, max: 24, x: 0.44, y: 0.82 },
-      { id: "queue", label: "Event Stream", kind: "queue", cap: 60000, inst: 1, base: 3, max: 4, x: 0.64, y: 0.82 },
-      { id: "worker", label: "Stream Processor", kind: "service", cap: 700, inst: 3, base: 50, max: 12, x: 0.8, y: 0.82, async: true },
-      { id: "db", label: "Timeseries DB", kind: "db", cap: 5000, inst: 1, base: 8, max: 1, x: 0.88, y: 0.42 },
+      { id: "gateway", label: "Ingest Gateway", kind: "gateway", technology: "Envoy", cap: 5000, inst: 3, base: 3, max: 24, x: 0.22, y: 0.5 },
+      { id: "auth", label: "Device Auth", kind: "service", technology: "Go / Gin", cap: 4000, inst: 3, base: 6, max: 24, x: 0.44, y: 0.18 },
+      { id: "catalog", label: "Config Service", kind: "service", technology: "Node.js / NestJS", cap: 2500, inst: 3, base: 12, max: 24, x: 0.44, y: 0.5 },
+      { id: "checkout", label: "Ingest API", kind: "service", technology: "Go / Gin", cap: 900, inst: 4, base: 25, max: 24, x: 0.44, y: 0.82 },
+      { id: "queue", label: "Event Stream", kind: "queue", technology: "Apache Kafka", cap: 60000, inst: 1, base: 3, max: 4, x: 0.59, y: 0.82 },
+      { id: "worker", label: "Stream Processor", kind: "service", technology: "Go", cap: 700, inst: 3, base: 50, max: 12, x: 0.82, y: 0.82, async: true },
+      { id: "db", label: "Timeseries DB", kind: "db", technology: "TimescaleDB", cap: 5000, inst: 1, base: 8, max: 1, x: 0.88, y: 0.42 },
     ],
     edges: [
       ["users", "gateway", 1], ["gateway", "auth", 1], ["gateway", "catalog", 0.4], ["gateway", "checkout", 0.5],
@@ -44,12 +45,112 @@ export const PRESETS = {
   },
 };
 
-const PRICE_PER_INST_HR = { gateway: 0.12, service: 0.08, queue: 0.4, db: 0.9, cache: 0.35 };
 const DT = 0.1;
+const BUDGET_TRIAL_LIMIT = 12;
 
 export class Sim {
   constructor(preset = "ecommerce") {
+    this.pricing = DEFAULT_PRICING;
     this.load(preset);
+  }
+
+  sizing() {
+    if (this.sizingVersion !== this.version || this.sizingPricing !== this.pricing) {
+      this.sizingCache = estimateSizing(this.nodes, this.pricing);
+      this.sizingVersion = this.version;
+      this.sizingPricing = this.pricing;
+    }
+    return this.sizingCache;
+  }
+
+  setPricing(pricing) {
+    if (this.locked || !validatePricing(pricing)) return false;
+    this.pricing = structuredClone(pricing);
+    this.version++;
+    this.kpi.cost = this.sizing().totals.hourlyUsd;
+    return true;
+  }
+
+  // Each probe starts from the same live state and runs at the configured target load.
+  scalingProbe(changes = [], failedCacheId) {
+    const trial = Object.assign(Object.create(Sim.prototype), structuredClone(this));
+    trial.locked = false;
+    for (const { target, instances } of changes) trial.deploy({ pattern: "autoscale", target, value: instances });
+    if (failedCacheId) trial.chaos({ kind: "kill_node", target: failedCacheId });
+    trial.warm(20);
+    return { p99Ms: trial.kpi.p99, errorPct: trial.kpi.err, slaMet: trial.slaOk(),
+      stableSla: trial.stableOkStreak >= 3, monthlyUsd: trial.sizing().totals.monthlyUsd };
+  }
+
+  // Search bounded, cumulative reductions in descending per-instance cost.
+  // Retain only combinations that meet the steady target-load SLA.
+  budgetPlan(baseline, candidates) {
+    const changes = new Map(), rejected = new Set();
+    let result = baseline, attempts = 0;
+    const targetUsd = this.pricing.budget;
+    while (baseline.stableSla && result.monthlyUsd > targetUsd && attempts < BUDGET_TRIAL_LIMIT) {
+      const row = candidates.find(row => !rejected.has(row.id) && (changes.get(row.id) ?? row.instances) > 2);
+      if (!row) break;
+      const proposed = new Map(changes);
+      proposed.set(row.id, (changes.get(row.id) ?? row.instances) - 1);
+      const trial = this.scalingProbe([...proposed].map(([target, instances]) => ({ target, instances })));
+      attempts++;
+      if (trial.stableSla && trial.monthlyUsd < result.monthlyUsd) {
+        changes.set(row.id, proposed.get(row.id));
+        result = trial;
+      } else rejected.add(row.id);
+    }
+    const reductions = [...changes].map(([target, instances]) => ({ target, instances }));
+    const cache = this.nodes.find(n => n.kind === "cache" && n.up);
+    const cacheOutage = reductions.length && cache ? {
+      target: cache.id, label: cache.label,
+      before: this.scalingProbe([], cache.id),
+      after: this.scalingProbe(reductions, cache.id),
+    } : null;
+    return { expectedVersion: this.version, changes: reductions, attempts, trialLimit: BUDGET_TRIAL_LIMIT,
+      result, savingsUsd: baseline.monthlyUsd - result.monthlyUsd, targetUsd,
+      withinBudget: result.monthlyUsd <= targetUsd, cacheOutage };
+  }
+
+  savingsTrials() {
+    const plan = this.sizing();
+    const baseline = this.scalingProbe();
+    const candidates = plan.services.filter(row => row.kind !== "db" && row.instances > 2 && this.node(row.id).up)
+      .sort((a, b) => b.monthlyUsd / b.instances - a.monthlyUsd / a.instances);
+    return { version: this.version, targetRps: this.targetRps, simulatedSeconds: 20,
+      slaTargets: { ...this.sla }, degradedNodes: this.nodes.filter(n => !n.up || n.slow > 1).map(n => n.id), baseline,
+      trials: candidates.slice(0, 3).map(row => {
+        const change = { pattern: "autoscale", target: row.id, value: row.instances - 1 };
+        const result = this.scalingProbe([{ target: row.id, instances: row.instances - 1 }]);
+        return { ...result, change, label: row.label, previousInstances: row.instances,
+          savingsUsd: baseline.monthlyUsd - result.monthlyUsd,
+          withinBudget: result.monthlyUsd <= this.pricing.budget };
+      }), combined: this.budgetPlan(baseline, candidates) };
+  }
+
+  applyBudgetPlan({ expectedVersion, changes }) {
+    if (this.locked) return { ok: false, reason: "The architecture is locked." };
+    if (expectedVersion !== this.version) return { ok: false, reason: "The plan is stale. Run the savings trials again." };
+    if (!Array.isArray(changes) || !changes.length || changes.length > BUDGET_TRIAL_LIMIT) {
+      return { ok: false, reason: "Provide one to twelve distinct service reductions." };
+    }
+    const seen = new Set();
+    for (const change of changes) {
+      const n = change && this.node(change.target);
+      if (!n || !n.up || n.kind === "source" || n.kind === "db" || seen.has(n.id)
+        || !Number.isInteger(change.instances) || change.instances < 2 || change.instances >= n.inst) {
+        return { ok: false, reason: "Each reduction must target a distinct running non-database service and retain at least two instances." };
+      }
+      seen.add(n.id);
+    }
+    const baseline = this.scalingProbe();
+    const tested = this.scalingProbe(changes);
+    if (!baseline.stableSla || !tested.stableSla || tested.monthlyUsd >= baseline.monthlyUsd) {
+      return { ok: false, reason: "The fresh combined test did not demonstrate stable SLA and positive savings.", tested };
+    }
+    // All constraints are validated before updating any instance count.
+    for (const { target, instances } of changes) this.deploy({ pattern: "autoscale", target, value: instances });
+    return { ok: true, version: this.version, tested, baseline };
   }
 
   load(preset) {
@@ -62,7 +163,7 @@ export class Sim {
     this.baseRps = p.baseRps;
     this.flashRps = p.flashRps;
     this.nodes = p.nodes.map((n) => ({
-      ...n, up: true, slow: 1, q: 0, lam: 0, served: 0, shed: 0, dropped: 0, own: 0, util: 0, lat: n.base || 0,
+      ...n, technology: n.technology ?? "Generic", up: true, slow: 1, q: 0, lam: 0, served: 0, shed: 0, dropped: 0, own: 0, util: 0, lat: n.base || 0,
       p99: n.base || 0, S: 1, P: 0, limit: null, replicas: 0, hit: n.hit ?? 0,
       cb: null, cbTimer: 0, cbUntil: 0, cbFrac: 0, inflow: 0, inflowRaw: 0, bad: 0,
     }));
@@ -91,8 +192,8 @@ export class Sim {
   topology() {
     return {
       name: this.presetName, baseRps: this.baseRps, flashRps: this.flashRps,
-      nodes: this.nodes.map(({ id, label, kind, x, y, cap, inst, base, max, hit, async }) =>
-        kind === "source" ? { id, label, kind, x, y } : { id, label, kind, x, y, cap, inst, base, max, hit, async: !!async }),
+      nodes: this.nodes.map(({ id, label, kind, technology, x, y, cap, inst, base, max, hit, async }) =>
+        kind === "source" ? { id, label, kind, x, y } : { id, label, kind, technology, x, y, cap, inst, base, max, hit, async: !!async }),
       edges: this.edges.map(({ from, to, w }) => ({ from, to, w })),
     };
   }
@@ -277,7 +378,7 @@ export class Sim {
       err: +((1 - S) * 100).toFixed(2),
       rps: Math.round(this.rps),
       good: Math.round(this.rps * S),
-      cost: +this.nodes.reduce((a, n) => a + (n.kind === "source" ? 0 : (n.inst + n.replicas) * (PRICE_PER_INST_HR[n.kind] || 0.08) * (n.up ? 1 : 0)), 0).toFixed(2),
+      cost: this.sizing().totals.hourlyUsd,
     };
     const ok = this.slaOk();
     this.okStreak = ok ? this.okStreak + dt : 0;
@@ -324,7 +425,7 @@ export class Sim {
   // ---- agent-facing views -------------------------------------------------------
   readQueueDepth(only) {
     const nodes = this.nodes.filter((n) => n.kind !== "source" && (!only || only.includes(n.id))).map((n) => ({
-      id: n.id, label: n.label, kind: n.kind, status: this.status(n), up: n.up,
+      id: n.id, label: n.label, kind: n.kind, technology: n.technology, status: this.status(n), up: n.up,
       instances: n.inst, maxInstances: n.max, utilizationPct: Math.round(n.util * 100),
       queueDepth: Math.round(n.q), arrivalRps: Math.round(n.lam), capacityRps: Math.round(this.capacity(n)),
       errorPct: +(n.own * 100).toFixed(1), p99Ms: Math.round(n.p99),
@@ -415,7 +516,7 @@ export class Sim {
       for (let i = 2; this.node(id); i++) id = "cache_" + i;
       const from = this.node(into.from), to = this.node(into.to);
       const cache = {
-        id, label: "Redis Cache", kind: "cache", cap: 60000, inst: 2, base: 1.5, max: 6,
+        id, label: "Redis Cache", kind: "cache", technology: "Redis", cap: 60000, inst: 2, base: 1.5, max: 6,
         x: this.preset === "custom" ? (from.x + to.x) / 2 : 0.65,
         y: this.preset === "custom" ? (from.y + to.y) / 2 : 0.4,
         up: true, slow: 1, q: 0, lam: 0, served: 0, shed: 0, dropped: 0, own: 0, util: 0, lat: 1.5,
@@ -522,7 +623,7 @@ export class Sim {
     const safeLabel = s => s.replace(/[^a-zA-Z0-9 _.-]/gu, c => "#" + c.codePointAt(0) + ";");
     const mm = ["flowchart LR"];
     for (const n of this.nodes) {
-      const extra = n.kind === "source" ? "" : `<br/>${n.inst}x ${Math.round(n.cap)} rps` + (n.limit ? `<br/>limit ${Math.round(n.limit)}` : "") + (n.cb ? "<br/>circuit breaker" : "") + (n.replicas ? `<br/>${n.replicas} read replicas` : "");
+      const extra = n.kind === "source" ? "" : (n.technology && n.technology !== "Generic" ? "<br/>" + safeLabel(n.technology) : "") + `<br/>${n.inst}x ${Math.round(n.cap)} rps` + (n.limit ? `<br/>limit ${Math.round(n.limit)}` : "") + (n.cb ? "<br/>circuit breaker" : "") + (n.replicas ? `<br/>${n.replicas} read replicas` : "");
       mm.push(`  ${id(n.id)}["${safeLabel(n.label)}${extra}"]`);
     }
     for (const e of this.edges) {
@@ -537,7 +638,7 @@ export class Sim {
       `source: ${JSON.stringify(this.nodes.find(n => n.kind === "source").id)}`,
       "services:",
       ...real.map((n) => [
-        `  - name: ${JSON.stringify(n.id)}`, `    label: ${JSON.stringify(n.label)}`, `    kind: ${n.kind}`, `    replicas: ${n.inst}`, `    capacityRpsPerReplica: ${Math.round(n.cap)}`,
+        `  - name: ${JSON.stringify(n.id)}`, `    label: ${JSON.stringify(n.label)}`, `    kind: ${n.kind}`, `    technology: ${JSON.stringify(n.technology ?? "Generic")}`, `    replicas: ${n.inst}`, `    capacityRpsPerReplica: ${Math.round(n.cap)}`,
         n.limit ? `    rateLimitRps: ${Math.round(n.limit)}` : null,
         n.cb ? "    circuitBreaker: { errorThreshold: 0.5, openSeconds: 4, fallback: stale }" : null,
         n.kind === "cache" ? `    expectedHitRatio: ${n.hit}` : null,
@@ -549,7 +650,8 @@ export class Sim {
     ].join("\n");
     return {
       mermaid: mm.join("\n"), yaml, testedPeakRps: Math.round(this.peakSurvived),
-      costPerHourUsd: this.kpi.cost, p99Ms: this.kpi.p99, errorPct: this.kpi.err,
+      costPerHourUsd: this.sizing().totals.hourlyUsd, p99Ms: this.kpi.p99, errorPct: this.kpi.err,
+      sizing: this.sizing(),
     };
   }
 }

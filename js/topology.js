@@ -1,4 +1,17 @@
 export const KINDS = ["source", "gateway", "auth", "backend", "service", "db", "cache", "queue", "worker"];
+const APPLICATION_STACKS = ["Node.js / Express", "Node.js / NestJS", "Python / FastAPI", "Python / Django", "Go / Gin", "Java / Spring Boot", "C# / ASP.NET Core", "PHP / Laravel", "Rust / Axum"];
+const WORKER_STACKS = ["Python / Celery", "Python / RQ", "Node.js / BullMQ", "Go", "Java / Spring Boot", "C# / .NET Worker", "Rust / Tokio", "PHP / Laravel Queue"];
+export const TECHNOLOGIES = {
+  source: [],
+  gateway: ["NGINX", "Envoy", "Kong", "Traefik", "HAProxy"],
+  auth: ["Keycloak", "Ory", "Auth.js", ...APPLICATION_STACKS],
+  backend: APPLICATION_STACKS,
+  service: [...new Set([...APPLICATION_STACKS, ...WORKER_STACKS])],
+  db: ["PostgreSQL", "MySQL", "MariaDB", "MongoDB", "CockroachDB", "ClickHouse", "TimescaleDB"],
+  cache: ["Redis", "Valkey", "Memcached"],
+  queue: ["Apache Kafka", "RabbitMQ", "NATS JetStream", "Redis Streams", "Apache Pulsar"],
+  worker: WORKER_STACKS,
+};
 const number = (minimum, maximum, type = "number") => ({ type, minimum, maximum });
 const text = (maxLength) => ({ type: "string", minLength: 1, maxLength });
 export const topologySchema = {
@@ -11,6 +24,7 @@ export const topologySchema = {
       properties: {
         id: { ...text(40), description: "Unique id beginning with a letter, followed by letters, digits, underscores or hyphens." }, label: text(80),
         kind: { type: "string", enum: KINDS }, x: number(0, 1), y: number(0, 1),
+        technology: { ...text(60), description: "Optional technology, language or framework for a service (e.g. Redis, PostgreSQL, Node.js / NestJS, Python / Celery). Defaults to Generic. Metadata for planning, not a benchmark; capacity and sizing assumptions remain explicit." },
         cap: { ...number(1, 200000), description: "Required for services: throughput capacity in requests per second per instance." },
         inst: { ...number(1, 24, "integer"), description: "Required for services: running instance count." },
         max: { ...number(1, 24, "integer"), description: "Optional maximum instances; defaults to 24 (database defaults to its instance count)." },
@@ -41,9 +55,11 @@ export function validateTopology(p) {
     ids.add(n.id);
     const node = { id: n.id, label: n.label, kind: n.kind, x: n.x, y: n.y };
     if (n.kind !== "source") {
+      const technology = n.technology ?? "Generic";
+      if (!validText(technology) || technology.length > 60) return bad("Invalid technology for " + n.id);
       const { cap, inst, base = 10, max = n.kind === "db" ? inst : 24, hit = 0.85, async = n.kind === "worker" } = n;
       if (!range(cap, 1, 200000) || !integer(inst, 1, 24) || !integer(max, inst, 24) || !range(base, 0.1, 1000) || !range(hit, 0, 0.99) || typeof async !== "boolean") return bad("Invalid capacity, instance count, latency or cache settings for " + n.id);
-      Object.assign(node, { cap, inst, base, max, async, hit: n.kind === "cache" ? hit : 0 });
+      Object.assign(node, { technology, cap, inst, base, max, async, hit: n.kind === "cache" ? hit : 0 });
     }
     nodes.push(node);
   }

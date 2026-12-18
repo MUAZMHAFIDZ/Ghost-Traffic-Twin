@@ -15,7 +15,7 @@
 <header class="top">
   <div>
     <h1><span class="ghost">👻</span> Ghost-Traffic-Twin</h1>
-    <p>Explore how microservice failures cascade, test resilience patterns and verify your simulated SLA before deployment.</p>
+    <p>Build and chaos-test microservice architectures, then compare simulated SLA, resilience and infrastructure cost before deployment.</p>
   </div>
   <div class="top-controls">
     <label>Topology template <select id="twin-preset"></select></label>
@@ -47,7 +47,7 @@
       <div class="canvas-scroll">
         <canvas id="twin-canvas" role="img" aria-label="Live traffic flowing through the service topology"></canvas>
       </div>
-      <div class="canvas-pan" hidden><button id="editor-pan-left">? Scroll diagram</button><button id="editor-pan-right">Scroll diagram ?</button></div>
+      <div class="canvas-pan" hidden><button id="editor-pan-left">← Scroll diagram</button><button id="editor-pan-right">Scroll diagram →</button></div>
     </div>
     <section id="topology-editor" hidden aria-label="Topology editor">
       <form novalidate>
@@ -60,6 +60,11 @@
             <label>Service name <input name="label" maxlength="80" required></label>
             <label>Service type <select name="kind"></select></label>
             <p id="editor-kind-description" class="editor-muted"></p>
+            <div id="editor-technology">
+              <label>Technology / language / framework <select name="technology"></select></label>
+              <label id="editor-custom-tech" hidden>Custom technology <input name="customTechnology" maxlength="60" placeholder="e.g. Kotlin / Ktor"></label>
+              <p class="editor-muted">Choose a stack for the blueprint. Set capacity and resource assumptions independently.</p>
+            </div>
             <div class="btns"><button type="button" id="editor-connect" class="primary">? Connect to?</button><button type="button" id="editor-delete" class="danger">Delete service</button></div>
             <div id="editor-target" hidden><label>Connect to <select name="to"></select></label></div>
             <details id="editor-node-advanced"><summary>Advanced service settings</summary>
@@ -128,6 +133,76 @@
   </aside>
 </main>
 
+<section id="sizing" class="sizing" aria-labelledby="sizing-heading">
+  <h2 id="sizing-heading">Infrastructure sizing &amp; cost</h2>
+  <p class="sizing-note">Running architecture · illustrative USD estimates for continuously provisioned resources. Edit assumptions to match your workload and budget.</p>
+  <div class="sizing-summary">
+    <div><span>Estimated monthly</span><strong id="sizing-monthly"></strong></div>
+    <div><span>Estimated hourly</span><strong id="sizing-hourly"></strong></div>
+    <div><span>Budget</span><strong id="sizing-budget"></strong></div>
+  </div>
+  <p id="sizing-resources"></p>
+  <p id="sizing-breakdown" class="sizing-note"></p>
+  <details open>
+    <summary>Service resource and cost breakdown</summary>
+    <div class="sizing-scroll" tabindex="0" aria-label="Service estimates, scroll horizontally for all columns">
+      <table class="sizing-table">
+        <thead><tr><th>Service</th><th>Technology</th><th>Instances</th><th>vCPU</th><th>RAM GiB</th><th>Storage GiB</th><th>Mbps</th><th>GB/mo</th><th>CPU $/mo</th><th>RAM $/mo</th><th>Storage $/mo</th><th>Network $/mo</th><th>$/h</th><th>$/mo</th></tr></thead>
+        <tbody id="sizing-services"></tbody>
+      </table>
+    </div>
+  </details>
+  <details>
+    <summary>Pricing, budget &amp; calculation assumptions</summary>
+    <form id="sizing-pricing">
+      <fieldset>
+        <legend>Planning inputs</legend>
+        <div class="sizing-fields"></div>
+        <details>
+          <summary>Per-service sizing profiles</summary>
+          <div class="sizing-scroll" tabindex="0" aria-label="Editable sizing heuristics">
+            <table class="sizing-table">
+              <thead><tr><th>Type</th><th>RPS/vCPU</th><th>Min vCPU</th><th>RAM GiB/vCPU</th><th>Min storage GiB</th><th>Storage GiB/vCPU</th></tr></thead>
+              <tbody id="sizing-profiles"></tbody>
+            </table>
+          </div>
+        </details>
+        <div class="btns"><button type="submit">Apply estimates</button><button type="button" id="sizing-defaults">Restore default estimates</button></div>
+      </fieldset>
+    </form>
+    <ul id="sizing-assumptions" class="sizing-note"></ul>
+  </details>
+  <details id="sizing-comparison" open hidden>
+    <summary>Architecture comparison</summary>
+    <p class="sizing-note">Before the last architecture change versus current live measurements. Both costs use current pricing. Check the offered load and SLA targets when comparing.</p>
+    <div class="sizing-scroll">
+      <table class="sizing-table"><thead><tr><th>Metric</th><th>Before</th><th>Current</th></tr></thead><tbody></tbody></table>
+    </div>
+  </details>
+  <div class="sizing-tradeoff">
+    <h3>Explore lower-cost scaling</h3>
+    <p class="sizing-note">Test up to three independent reductions and search for a combined budget plan at the current target load. Keep at least two instances in reduced services and preserve database replicas. A separate cache outage trial compares failure behavior when available.</p>
+    <button id="sizing-test" type="button">Test lower-cost options</button>
+    <div id="sizing-trials" hidden>
+      <p class="sizing-note"></p>
+      <p class="sizing-empty" hidden>No eligible up-and-running non-database service has more than two instances.</p>
+      <div class="sizing-scroll">
+        <table class="sizing-table"><thead><tr><th>Service</th><th>Instances</th><th>Savings/mo</th><th>p99</th><th>Errors</th><th>SLA</th><th>Budget</th></tr></thead><tbody></tbody></table>
+      </div>
+      <div class="budget-plan">
+        <h3>Combined budget plan</h3>
+        <p id="budget-plan-summary" class="sizing-note"></p>
+        <div id="budget-plan-details" hidden>
+          <ul id="budget-plan-changes"></ul>
+          <p id="budget-plan-outage" class="sizing-note" hidden></p>
+          <button id="budget-plan-apply" type="button">Apply tested scaling plan</button>
+        </div>
+      </div>
+    </div>
+    <p id="budget-plan-feedback" role="status" hidden></p>
+  </div>
+</section>
+
 <section id="twin-lock" class="lockbox" hidden>
   <h2>🔒 Blueprint locked &amp; downloaded</h2>
   <pre></pre>
@@ -135,7 +210,7 @@
 
 <section id="assistant" class="assistant" aria-labelledby="assistant-heading">
   <h2 id="assistant-heading">Ask the architect agents</h2>
-  <p>Describe an architecture to build, or try: <em>“Run a flash sale, find the bottleneck, fix it, then kill Redis at peak and adapt. Lock the blueprint when the SLA holds.”</em> Three agents cooperate: <b>twin_architect</b>, <b>chaos_engineer</b> and <b>resilience_advisor</b>.</p>
+  <p>Describe an architecture, or try: <em>“Review the current design and recommend a budget-friendly scaling plan. Explain the SLA and cache failure trade-off.”</em> Three agents cooperate: <b>twin_architect</b>, <b>chaos_engineer</b> and <b>resilience_advisor</b>.</p>
   <p class="assistant-note">Auto-fix above uses a deterministic simulation playbook without AI. To run the three agents, select a compatible AI provider and enter your key below. Your messages and simulation measurements go to that provider. Review and approve each agent-proposed change, including blueprint lock. All traffic and failures are simulated locally.</p>
   <p id="assistant-status" role="status">Connecting the assistant… If this message stays, the assistant could not load. The simulator above still works without it.</p>
   <div id="agent-app">

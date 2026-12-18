@@ -1,4 +1,4 @@
-import { KINDS, validateTopology } from "./topology.js";
+import { KINDS, TECHNOLOGIES, validateTopology } from "./topology.js";
 
 const TYPES = {
   source: ["Users", "People or devices sending requests", "●", "#67e8f9"],
@@ -158,6 +158,14 @@ export class TopologyEditor {
     $("editor-node-title").textContent = TYPES[n.kind][0];
     $("editor-kind-description").textContent = TYPES[n.kind][1];
     $("editor-capacity").hidden = n.kind === "source";
+    $("editor-technology").hidden = n.kind === "source";
+    const options = ["Generic", ...TECHNOLOGIES[n.kind]];
+    const technology = n.technology ?? "Generic";
+    const custom = !options.includes(technology);
+    this.fields.technology.replaceChildren(...options.map(value => new Option(value, value)), new Option("Other / custom", "__custom__"));
+    this.fields.technology.value = custom ? "__custom__" : technology;
+    $("editor-custom-tech").hidden = !custom || n.kind === "source";
+    this.fields.customTechnology.value = custom ? technology : "";
   }
 
   selectNode(id) {
@@ -176,14 +184,22 @@ export class TopologyEditor {
     const key = field.name;
     if (["name", "baseline", "peak"].includes(key)) {
       this.draft[{ name: "name", baseline: "baseRps", peak: "flashRps" }[key]] = key === "name" ? field.value : field.valueAsNumber;
-    } else if (this.node && ["label", "kind", "cap", "inst", "x", "y"].includes(key)) {
+    } else if (this.node && ["label", "kind", "technology", "customTechnology", "cap", "inst", "x", "y"].includes(key)) {
       const n = this.node;
       if (key === "kind" && n.kind !== field.value) {
         n.kind = field.value;
+        n.technology = "Generic";
         if (n.kind !== "source") {
           Object.assign(n, { cap: n.cap ?? 2000, inst: n.inst ?? 1, base: n.base ?? 10, max: n.kind === "db" ? n.inst ?? 1 : n.max ?? 24, async: n.kind === "worker", hit: n.kind === "cache" ? 0.85 : 0 });
         }
         this.refresh();
+      } else if (key === "technology") {
+        const custom = field.value === "__custom__";
+        n.technology = custom ? "" : field.value;
+        $("editor-custom-tech").hidden = !custom;
+        this.fields.customTechnology.value = "";
+      } else if (key === "customTechnology") {
+        n.technology = field.value;
       } else if (key === "label") {
         n.label = field.value;
         this.updateTool();
@@ -290,7 +306,7 @@ export class TopologyEditor {
     if (!kind || this.draft.nodes.length >= 40 || (kind === "source" && this.draft.nodes.some(n => n.kind === "source"))) return;
     let i = 1;
     while (this.draft.nodes.some(n => n.id === "node_" + i)) i++;
-    const n = { id: "node_" + i, label: TYPES[kind][0], kind, cap: 2000, inst: 1, base: 10, ...point };
+    const n = { id: "node_" + i, label: TYPES[kind][0], kind, technology: "Generic", cap: 2000, inst: 1, base: 10, ...point };
     this.draft.nodes.push(n);
     this.selectNode(n.id);
   }
@@ -413,7 +429,8 @@ export class TopologyEditor {
       g.textAlign = "center"; g.fillStyle = "#e6edf7"; g.font = "600 12px system-ui";
       g.fillText(n.label || "Unnamed", x, y - 4, w - 12);
       g.fillStyle = color; g.font = "11px system-ui";
-      g.fillText(icon + " " + name + (n.kind === "source" ? "" : " · " + n.inst + "×"), x, y + 14, w - 12);
+      const technology = n.technology && n.technology !== "Generic" ? n.technology : name;
+      g.fillText(icon + " " + technology + (n.kind === "source" ? "" : " · " + n.inst + "×"), x, y + 14, w - 12);
       if (selected && !this.connecting) {
         g.fillStyle = "#fbbf24";
         g.beginPath(); g.arc(x + w / 2, y, 10, 0, Math.PI * 2); g.fill();
