@@ -930,8 +930,8 @@ export function mountApp(root, { engine, trace, manifest, connect = null }) {
     el.className = "ns-msg bot ns-linker";
     el.innerHTML = trustedHtml(
       `<div class="ns-linker-title">Link ${escapeHtml(info.reference)}</div>` +
-      `<div class="ns-linker-sub">Enter the root URL of the nsDeploy site that provides this network.</div>` +
-      `<form class="ns-linker-form"><input type="url" required placeholder="https://airline.example.com" aria-label="Target nsDeploy site URL">` +
+      `<div class="ns-linker-sub">Enter the full network URL ending in its exact published name.</div>` +
+      `<form class="ns-linker-form"><input type="url" required placeholder="https://peer.example/network_name" aria-label="Target agent network URL">` +
       `<button type="submit">Link</button><button type="button" class="ghost">Cancel</button></form>`);
     msgs.appendChild(el);
     msgs.scrollTop = msgs.scrollHeight;

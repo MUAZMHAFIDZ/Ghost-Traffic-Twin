@@ -89,12 +89,12 @@ export function selectTopRouter(manifest, routerOverride, byokKey, modelOverride
 export function manifestAllowsPeer(target, manifest, runtimeAllowedPeers = new Set()) {
   const targetOrigin = normOrigin(target);
   const policy = manifest?.peer_policy || manifest?.web_policy;
+  let parsed;
+  try { parsed = new URL(target); } catch { return false; }
+  if (parsed.username || parsed.password || (parsed.protocol !== "https:" &&
+      !(parsed.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(parsed.hostname)))) return false;
+  if ((policy?.deny_origins || policy?.denied_origins || []).map(normOrigin).includes(targetOrigin)) return false;
   if (policy?.mode === "open") {
-    let parsed;
-    try { parsed = new URL(target); } catch { return false; }
-    if (!['http:', 'https:'].includes(parsed.protocol)) return false;
-    const denied = (policy.deny_origins || policy.denied_origins || []).map(normOrigin);
-    if (denied.includes(targetOrigin)) return false;
     return true;
   }
   const declared = (manifest?.allowed_peers || []).map(normOrigin);
@@ -185,10 +185,10 @@ export class Engine {
   async requestConsent(info, composition = null) {
     return this.askVisitor(async () => {
       if (this.consent.get(info.peerOrigin) === "always") return "allow";
-      if (typeof this.onConsent !== "function") return "allow";
+      if (typeof this.onConsent !== "function") return "decline";
       const decision = await this.onConsent(info);
       if (decision === "always") { this.consent.set(info.peerOrigin, "always"); return "allow"; }
-      return decision || "allow";
+      return decision === "allow" ? "allow" : "decline";
     }, composition);
   }
 
@@ -243,10 +243,16 @@ export class Engine {
     }
   }
 
-  async _compile(base, manifest, entry, { isTop = false } = {}) {
+  async _compile(base, manifest, entry, { isTop = false, sourceManifest, composition } = {}) {
     const hoconUrl = resolveUrl(base, entry.hocon);
+    if (new URL(hoconUrl).origin !== new URL(base).origin) {
+      this._assertAllowedPeer(hoconUrl, sourceManifest || manifest);
+      const decision = await this.requestConsent({ kind: "network", peerLabel: "Network definition", peerOrigin: new URL(hoconUrl).origin, requestText: `Read public network definition ${hoconUrl}`, est: { totalTokens: 0, costText: "metadata only" } }, composition);
+      if (decision !== "allow") throw new Error("Network definition contact declined.");
+    }
     const text = await fetchText(hoconUrl);
     const config = parseHocon(text);
+    if (!isTop && (config.tools || []).some(tool => tool.class)) throw new Error("This runtime accepts declarative peer networks; remote coded tools are disabled.");
     const publishedLinks = await this._loadPublishedLinks(base, entry.name || entry.hocon);
     config.links = { ...(config.links || {}), ...publishedLinks };
     const network = new AgentNetwork(config, entry.name || entry.hocon);
@@ -289,7 +295,7 @@ export class Engine {
   // user still approves each remote call, so a peer cannot silently expand access.
   _assertAllowedPeer(target, sourceManifest) {
     const manifest = sourceManifest || this.top?.manifest;
-    if (!manifestAllowsPeer(target, manifest, this.runtimeAllowedPeers)) {
+    if (!manifestAllowsPeer(target, manifest, manifest === this.top?.manifest ? this.runtimeAllowedPeers : new Set())) {
       const source = manifest?.networks?.[0]?.name || "calling network";
       throw new Error(`Policy: ${hostOf(target)} is not in ${source}'s allowed_peers; refusing to contact it.`);
     }
@@ -297,7 +303,7 @@ export class Engine {
 
   async _loadPublishedLinks(base, networkName) {
     try {
-      const resp = await fetch(resolveUrl(base, "/links.json"), { cache: "no-store", credentials: "omit" });
+      const resp = await fetch(resolveUrl(base, "/links.json"), { cache: "no-store", credentials: "omit", redirect: "error", signal: AbortSignal.timeout(15000) });
       if (!resp.ok) return {};
       const doc = await resp.json();
       return doc?.networks?.[networkName] || {};
@@ -333,32 +339,23 @@ export class Engine {
     let parsed;
     try { parsed = new URL(String(rawTarget || "").trim()); }
     catch { throw new Error("Enter a complete http:// or https:// nsDeploy site URL."); }
-    if (!["http:", "https:"].includes(parsed.protocol)) {
-      throw new Error("Linked network URLs must use http or https.");
+    if (!manifestAllowsPeer(parsed.href, { peer_policy: { mode: "open" } }) || parsed.search || parsed.hash || parsed.pathname.endsWith("/")) {
+      throw new Error("Enter an HTTPS network URL ending in the exact published network name (HTTP is allowed on loopback).");
     }
-    const requested = parsed.pathname.endsWith("/") ? "" : parsed.pathname.split("/").filter(Boolean).pop() || "";
-    const origin = (requested ? new URL("./", parsed).href : `${parsed.origin}${parsed.pathname}`).replace(/\/$/, "");
+    const { folder: origin, name: requested } = RemoteRegistry.peerOf(parsed.href, this.top.base);
     const { manifest } = await fetchManifest(origin);
     const networks = manifest.networks || [];
-    const norm = (value) => String(value || "").toLowerCase().replace(/[^a-z0-9]/g, "");
-    let entry = requested ? networks.find((item) => item.name === requested) : null;
-    if (!entry) entry = networks.find((item) => norm(item.name) === norm(reference));
-    if (!entry) {
-      const matchedExport = (manifest.linking?.exports || []).find((item) =>
-        (item.aliases || []).some((alias) => norm(alias) === norm(reference))
-      );
-      if (matchedExport) entry = networks.find((item) => item.name === matchedExport.network);
-    }
-    if (!entry && networks.length === 1) entry = networks[0];
+    const entry = networks.find((item) => item.name === requested);
     if (!entry) {
       const choices = networks.map((item) => item.name).join(", ") || "none";
       throw new Error(`No unique network matching '${reference}' at ${origin}. Published networks: ${choices}.`);
     }
-    return `${origin}/${entry.name}`;
+    return `${origin}/${encodeURIComponent(entry.name)}`;
   }
 
   async resolveLink(reference, network, base, parentSpan, composition = null) {
-    let target = network.getLink(reference) || this._storedLink(base, network.name, reference);
+    const stored = base === this.top.base ? this._storedLink(base, network.name, reference) : "";
+    let target = stored || network.getLink(reference);
     let needsValidation = false;
     if (!target) {
       if (typeof this.onLinkRequired !== "function") {
@@ -375,8 +372,10 @@ export class Engine {
     }
     let normalized = target;
     if (needsValidation) {
-      // Entering a URL is the developer's explicit request to contact that site
-      // for validation. Persisted links wait for the normal call-consent gate.
+      if (base !== this.top.base) throw new Error("Only the local network may bind a new peer.");
+      const origin = new URL(target).origin;
+      if (!manifestAllowsPeer(target, this.top.manifest, new Set([origin]))) throw new Error("Peer blocked by origin policy.");
+      if (await this.requestConsent({ kind: "network", peerLabel: "Validate peer network", peerOrigin: origin, requestText: `Read the public manifest for ${target}`, est: { totalTokens: 0, costText: "metadata only" } }, composition) !== "allow") return null;
       normalized = await this._normalizeLinkTarget(reference, target);
     } else {
       let parsed;
@@ -385,9 +384,9 @@ export class Engine {
         throw new Error(`Stored link '${reference}' is not a valid http(s) URL.`);
       }
     }
-    this.runtimeAllowedPeers.add(new URL(normalized).origin);
+    if (base === this.top.base && (needsValidation || stored === normalized)) this.runtimeAllowedPeers.add(new URL(normalized).origin);
     network.setLink(reference, normalized);
-    await this._persistLink(base, network.name, reference, normalized);
+    if (needsValidation) await this._persistLink(base, network.name, reference, normalized);
     this.trace.note("link", {
       origin: hostOf(base), network: network.name, reference, target: normalized,
     });
@@ -416,8 +415,9 @@ export class Engine {
       isTop: !!isTop,
       frontMan: network.findFrontMan(),
       onAnswerDelta: isTop ? (t) => self.onAnswerDelta?.(t) : undefined,
-      resolveRemote: (ref, callChain, parentSpan) => self.resolveRemote(ref, callChain || chain, parentSpan, manifest, base),
+      resolveRemote: (ref, callChain, parentSpan) => self.resolveRemote(ref, callChain || chain, parentSpan, manifest, base, composition),
       resolveMcp: (ref, parentSpan) => self.resolveMcp(ref, parentSpan, slyData, manifest),
+      assertAllowedPeer: (target) => self._assertAllowedPeer(target, manifest),
       resolveLink: (ref, parentSpan) => self.resolveLink(ref, network, base, parentSpan, composition),
       requestConsent: (info) => self.requestConsent(info, composition),
       confirmWebsiteActions: (items) => self.askVisitor(() => self.onActionConfirm(items), composition),
@@ -464,7 +464,7 @@ export class Engine {
   // fetch-and-run-locally: turn a peer URL into a runnable Session. A relative URL is
   // read against sourceBase, the folder of the network that lists it, the same way as
   // runner.js's cycle check (RemoteRegistry.peerOf).
-  async resolveRemote(ref, chain, parentSpan, sourceManifest, sourceBase = this.top.base) {
+  async resolveRemote(ref, chain, parentSpan, sourceManifest, sourceBase = this.top.base, composition = null) {
     const { folder: origin, name: lastSeg } = RemoteRegistry.peerOf(ref, sourceBase);
     this._assertAllowedPeer(origin, sourceManifest); // per-hop publish-time policy gate
     this.registry.checkCycle(chain, origin, lastSeg);
@@ -492,8 +492,11 @@ export class Engine {
         hocon: resolveUrl(base, entry.hocon),
         toolBundle: manifest.coded_tools?.bundle ? resolveUrl(base, manifest.coded_tools.bundle) : null,
       };
-      const { network, bundleUrl, integrity, llm } = await this._compile(base, manifest, entry);
-      await registerRemoteActions(this.actions, { base, network: network.name }, manifest);
+      const { network, bundleUrl, integrity, llm } = await this._compile(base, manifest, entry, { sourceManifest, composition });
+      if (manifest.actions?.bridge) {
+        try { await registerRemoteActions(this.actions, { base, network: network.name }, manifest); }
+        catch (error) { this.trace.note("remote_actions_unavailable", { peerOrigin: hostOf(base), reason: error.message }); }
+      }
       this.trace.end(fetchSpan, { network: network.name, fetchedUrls, peerOrigin: hostOf(origin), brand: manifest.brand });
       session = new Session(this, { network, base, bundleUrl, integrity, manifest, llm, fetchedUrls, brand: manifest.brand });
       this.registry.set(origin, lastSeg, session);

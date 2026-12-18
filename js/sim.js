@@ -72,13 +72,14 @@ export class Sim {
     this.retries = 2;
     this.clientFail = 0;
     this.replicaPct = 0;
-    this.version = 0;
+    this.version = (this.version ?? -1) + 1;
     this.locked = false;
     this.sla = { p99Ms: 500, errorBudgetPct: 1 };
     this.history = [];
     this.events = [];
     this.peakSurvived = 0;
     this.okStreak = 0;
+    this.stableOkStreak = 0;
     this.kpi = { p99: 0, err: 0, rps: 0, good: 0, cost: 0 };
     this.sampleAt = 0;
     this.log(`Loaded topology: ${p.name}`);
@@ -96,8 +97,11 @@ export class Sim {
     return this.nodes.find((n) => n.id === id);
   }
 
-  bump() {
+  bump(invalidatePeak = true) {
     this.version += 1;
+    this.okStreak = 0;
+    this.stableOkStreak = 0;
+    if (invalidatePeak) this.peakSurvived = 0;
   }
 
   // ---- capacity ------------------------------------------------------------------
@@ -248,12 +252,14 @@ export class Sim {
       err: +((1 - S) * 100).toFixed(2),
       rps: Math.round(this.rps),
       good: Math.round(this.rps * S),
-      cost: +this.nodes.reduce((a, n) => a + (n.kind === "source" ? 0 : n.inst * (PRICE_PER_INST_HR[n.kind] || 0.08) * (n.up ? 1 : 0)), 0).toFixed(2),
+      cost: +this.nodes.reduce((a, n) => a + (n.kind === "source" ? 0 : (n.inst + n.replicas) * (PRICE_PER_INST_HR[n.kind] || 0.08) * (n.up ? 1 : 0)), 0).toFixed(2),
     };
     const ok = this.slaOk();
     this.okStreak = ok ? this.okStreak + dt : 0;
-    if (ok && this.rps > this.peakSurvived && this.okStreak > 2) {
-      this.peakSurvived = this.rps;
+    const stableLoad = Math.abs(this.rps - this.targetRps) < 0.5;
+    this.stableOkStreak = ok && stableLoad ? this.stableOkStreak + dt : 0;
+    if (this.stableOkStreak >= 3 && this.targetRps > this.peakSurvived) {
+      this.peakSurvived = this.targetRps;
     }
     if (this.t >= this.sampleAt) {
       this.sampleAt = this.t + 0.5;
@@ -323,9 +329,9 @@ export class Sim {
       return { ok: false, reason: "The architecture is locked. Reload the topology to test again." };
     }
     if (kind === "traffic_spike") {
-      const load = rps || this.flashRps;
-      if (load > 200000) {
-        return { ok: false, reason: "The simulator supports up to 200,000 requests per second.", field: "rps" };
+      const load = rps ?? this.flashRps;
+      if (!Number.isFinite(load) || load < 100 || load > 200000) {
+        return { ok: false, reason: "The simulator supports 100 to 200,000 requests per second.", field: "rps" };
       }
       this.targetRps = load;
       this.scenario = load >= this.flashRps * 1.5 ? "ddos_surge" : "flash_sale";
@@ -353,7 +359,7 @@ export class Sim {
         return { ok: false, reason: `Unknown chaos kind "${kind}".`, field: "kind" };
       }
     }
-    this.bump();
+    this.bump(kind !== "traffic_spike" && kind !== "steady");
     return { ok: true, version: this.version, scenario: this.scenario, offeredRps: Math.round(this.targetRps) };
   }
 
@@ -435,6 +441,7 @@ export class Sim {
   }
 
   rebalance({ replicaReadPct }) {
+    if (this.locked) return { ok: false, reason: "The architecture is locked." };
     const db = this.nodes.find((x) => x.kind === "db");
     if (!db.replicas) {
       return { ok: false, reason: "No read replica exists yet. Deploy read_replica first." };
@@ -449,8 +456,9 @@ export class Sim {
   }
 
   setSla({ p99Ms, errorBudgetPct }) {
-    if (p99Ms != null) { this.sla.p99Ms = Math.min(5000, Math.max(20, p99Ms)); }
-    if (errorBudgetPct != null) { this.sla.errorBudgetPct = Math.min(20, Math.max(0.01, errorBudgetPct)); }
+    if (this.locked) return;
+    if (Number.isFinite(p99Ms)) { this.sla.p99Ms = Math.min(5000, Math.max(20, p99Ms)); }
+    if (Number.isFinite(errorBudgetPct)) { this.sla.errorBudgetPct = Math.min(20, Math.max(0.01, errorBudgetPct)); }
     this.bump();
   }
 
@@ -473,7 +481,7 @@ export class Sim {
     const check = this.checkLock();
     if (!check.ok) { return check; }
     this.locked = true;
-    this.bump();
+    this.bump(false);
     this.log("LOCKED: architecture blueprint generated", "ok");
     return { ok: true, ...this.blueprint() };
   }

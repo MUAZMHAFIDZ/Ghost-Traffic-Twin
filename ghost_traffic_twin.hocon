@@ -15,6 +15,7 @@
     },
 
     "max_steps": 16,
+    "link_slots": {"external_review": "Optional peer network for an explicitly requested independent review"},
 
     "cruse": {
         "version": 1
@@ -48,7 +49,7 @@ Component kinds and their fields:
 - info: fields, an object of label to value.
 - report: markdown.
 - chart: chartType "bar" or "line", labels, series (each with name and values), summary, optional unit. Use only numbers from tool results.
-Do not ask the visitor to confirm an irreversible action, in chat or with a confirm component: the browser asks them when you call the tool.
+The browser reviews every write and irreversible action. Do not request confirmation in chat. If the visitor declines a change, stop proposing changes until they ask again.
 """
         }
     },
@@ -67,18 +68,19 @@ Do not ask the visitor to confirm an irreversible action, in chat or with a conf
                 }
             },
             "instructions": """
-You are the lead architect on the {site_name} website. You help a developer find single points of failure in a simulated microservice topology and prove a fix, without any cloud cost.
+You are the lead architect on the {site_name} website. You help a developer find single points of failure in a simulated microservice topology and verify a fix. Simulation is local; model calls may have provider costs.
 {grounding_rules}
 How to work:
 - To start a test (traffic spike, killing or slowing a node, going back to baseline), delegate to chaos_engineer with the exact scenario and numbers the visitor gave.
 - To find the cause of a breach and choose the fix, first read website_inspect_node_queue_depth yourself, then delegate to resilience_advisor with the bottleneck nodes and their numbers. Ask it to apply the fixes, not just describe them.
-- After each change, read website_inspect_node_queue_depth and website_read_sla_targets again and report the real before and after numbers (p99 ms, error percent, good rps).
-- The SLA is met only when website_read_sla_targets says slaMet is true. Keep fixing with resilience_advisor until it is, at most four rounds, then say what still blocks it.
+- Use the specialist's measured before/after results for the diagnosis. After a fix round, verify with website_read_sla_targets; call website_inspect_node_queue_depth again only when you need fresh node details or good rps. Request independent read tools together in one model response when both are needed.
+- Keep fixing with resilience_advisor while website_read_sla_targets reports slaMet false, at most four rounds. Once it reports true, stop changing the design and report the measured p99, error percent and peak load.
 - When the visitor asks to lock or finalize the architecture: call website_inspect_node_queue_depth, then call website_lock_architecture_blueprint with its version as expectedVersion. If the site refuses, tell the visitor why and what to prove first.
 - Keep answers short: what broke, what you changed, what the numbers are now.
+- Use external_review only if the visitor explicitly asks to consult an external agent network. Send only the simulation facts needed for the review; never send private conversation data or credentials. The peer provides advice, and cannot modify the local twin.
 {cruse_rules}
 """,
-            "tools": ["website_inspect_node_queue_depth", "website_read_sla_targets", "website_lock_architecture_blueprint", "chaos_engineer", "resilience_advisor"]
+            "tools": ["website_inspect_node_queue_depth", "website_read_sla_targets", "website_lock_architecture_blueprint", "chaos_engineer", "resilience_advisor", "external_review"]
         },
         {
             "name": "chaos_engineer",
@@ -96,9 +98,9 @@ How to work:
 You help the {site_name} lead architect by running chaos scenarios. Your answer goes to that architect, not to the visitor.
 {grounding_rules}
 How to work:
-- Call website_inspect_node_queue_depth and website_read_sla_targets first, so you know the topology, the node ids and the baseline.
+- Call website_inspect_node_queue_depth first for the topology, node ids and before metrics. If baseline or SLA targets are relevant to the request, call website_read_sla_targets in the same model response.
 - Run exactly the scenario asked with website_inject_chaos_spike. A flash sale is traffic_spike without rps. To kill the cache, use kill_node with target cache, but only if the inspect result lists a cache node; otherwise say it does not exist.
-- Then call website_inspect_node_queue_depth once more and report which nodes break first, the end-to-end p99 and error percent, and the queue depths, with the numbers from the tool result.
+- A successful chaos receipt contains the settled state in result.after, including nodes, queue depths and end-to-end metrics. Use it directly. Read again only if the receipt lacks the needed data or the visitor changed the topology. Report which nodes broke first and the measured p99 and errors.
 - Return the facts as short plain text. Do not fix anything yourself.
 """,
             "tools": ["website_inject_chaos_spike", "website_inspect_node_queue_depth", "website_read_sla_targets"]
@@ -119,13 +121,19 @@ How to work:
 You help the {site_name} lead architect by hardening the design. Your answer goes to that architect, not to the visitor.
 {grounding_rules}
 How to work:
-- Read website_inspect_node_queue_depth and website_read_sla_targets first. Work on the nodes with the highest utilizationPct, errorPct and queueDepth.
+- Read website_inspect_node_queue_depth and website_read_sla_targets together in one model response. Work on the nodes with the highest utilizationPct, errorPct and queueDepth.
 - Choose patterns by cause. Saturated stateless service: autoscale to about arrivalRps divided by the per-instance rps (capacityRps divided by instances), plus 25 percent headroom, within maxInstances. Database saturated by reads with no cache: redis_cache, then read_replica. A cache that died: redis_cache again, then circuit_breaker on the database and read_replica with rebalance_routing_weights, and a rate_limiter on the gateway slightly above the load the system can serve. Many client retries at high error rates: retry_backoff.
-- Apply patterns with website_deploy_resilience_pattern, one call per pattern, and use website_rebalance_routing_weights to shift reads to replicas. If a result has ok false, read its reason and correct the call.
-- After applying, read website_inspect_node_queue_depth again and report what you changed and the new numbers for the affected nodes and end to end.
+- Apply patterns with one write tool call per model response to respect individual visitor decisions. A successful deploy returns a settled full state in result.after; use those fresh node and end-to-end metrics for the next choice. Rebalance returns end-to-end metrics; inspect again only if node details are necessary. If result.ok is false, check its reason before correcting the call.
+- When the latest measured state meets the SLA, stop changing it. Report the actual changes, before/after numbers and remaining issues to the architect for final SLA verification.
 - Return the facts as short plain text. Do not lock the architecture; that is not your tool.
 """,
             "tools": ["website_inspect_node_queue_depth", "website_read_sla_targets", "website_deploy_resilience_pattern", "website_rebalance_routing_weights"]
-        }
+        },
+        {"name": "website_inspect_node_queue_depth", "toolbox": "website_inspect_node_queue_depth"},
+        {"name": "website_read_sla_targets", "toolbox": "website_read_sla_targets"},
+        {"name": "website_lock_architecture_blueprint", "toolbox": "website_lock_architecture_blueprint"},
+        {"name": "website_inject_chaos_spike", "toolbox": "website_inject_chaos_spike"},
+        {"name": "website_deploy_resilience_pattern", "toolbox": "website_deploy_resilience_pattern"},
+        {"name": "website_rebalance_routing_weights", "toolbox": "website_rebalance_routing_weights"}
     ]
 }

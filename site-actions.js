@@ -17,7 +17,7 @@ class SiteActions {
   static inspect() {
     return {
       name: "inspect_node_queue_depth",
-      description: "Read live saturation for every node: utilization %, queue depth, arrival vs capacity rps, error %, p99 ms, instance count, breaker and limiter state, plus the end-to-end p99 and error rate, the current offered load and the worst bottleneck. Call it before diagnosing or fixing anything, and again after each change: the visitor can also press buttons on the page. Changes nothing.",
+      description: "Read live node saturation, queues, arrival/capacity rps, errors, latency, scaling and resilience state, plus end-to-end metrics, offered load and bottleneck. Read before diagnosis or when fresh details are needed; successful chaos and deploy receipts already include settled state. Changes nothing.",
       effect: "read",
       inputSchema: {
         type: "object", additionalProperties: false,
@@ -46,7 +46,7 @@ class SiteActions {
   static chaos() {
     return {
       name: "inject_chaos_spike",
-      description: "Inject a failure into the digital twin: traffic_spike (set rps; omit it for the preset's flash-sale peak), steady (back to baseline traffic), kill_node, slow_node or restore_node (set target). It is simulated in the browser, so it is safe, and the visitor sees it live. It waits about a second while the simulation settles, then returns the new state. Only call it when the visitor asks for a test.",
+      description: "Simulate traffic_spike (omit rps for preset flash-sale peak), steady (baseline), kill_node, slow_node or restore_node (set target). Only call when the visitor requests a test. A successful result.after contains settled node and end-to-end metrics for diagnosis.",
       effect: "write",
       inputSchema: {
         type: "object", additionalProperties: false, required: ["kind"],
@@ -63,7 +63,7 @@ class SiteActions {
   static deploy() {
     return {
       name: "deploy_resilience_pattern",
-      description: "Apply one resilience pattern to the live topology. redis_cache (inserts an 85% hit cache before the DB; if one exists but is dead it restarts it), rate_limiter (target node, value = max requests per second), circuit_breaker (target node: wraps calls to it, with stale fallback), read_replica (value = 1 to 3 replicas), autoscale (target node, value = desired instance count, capped by the node's maxInstances), retry_backoff (damps client retry storms). Reversible in the simulator; check each result's ok flag and read the state it returns. Size autoscale and limiters from arrivalRps and capacityRps in inspect_node_queue_depth.",
+      description: "Apply one reversible resilience pattern: redis_cache (85% hit cache, or restart dead cache), rate_limiter (target, max rps), circuit_breaker (target, stale fallback), read_replica (1–3 replicas), autoscale (target, desired instances capped at maxInstances), retry_backoff (damps retries). On success, result.after contains settled node and end-to-end metrics. Size limits and scaling from current arrivalRps and capacityRps; check result.ok.",
       effect: "write",
       inputSchema: {
         type: "object", additionalProperties: false, required: ["pattern"],

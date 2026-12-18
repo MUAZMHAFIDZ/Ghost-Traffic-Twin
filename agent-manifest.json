@@ -21,7 +21,7 @@
     "byok_router": "https://api.otari.ai/api/v1"
   },
   "allowed_peers": [],
-  "peer_policy": { "mode": "closed", "deny_origins": [], "note": "Local agents and page-local actions only." },
+  "peer_policy": { "mode": "closed", "deny_origins": [], "note": "No preapproved external origins. Visitors may explicitly bind and approve the optional external_review network." },
   "agent_mcp": {
     "protocol": "nsdeploy-agent-mcp/v1",
     "network": "ghost_traffic_twin",

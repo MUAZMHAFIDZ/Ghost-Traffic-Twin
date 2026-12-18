@@ -34,8 +34,9 @@ class Page {
     }
     return new Promise((resolve) => {
       this.ff += seconds;
-      this.ffResolvers.push(resolve);
-      setTimeout(() => {
+      const finish = () => { clearTimeout(timer); resolve(); };
+      this.ffResolvers.push(finish);
+      const timer = setTimeout(() => {
         if (this.ff > 0) {
           this.sim.warm(this.ff);
           this.ff = 0;
@@ -103,9 +104,12 @@ class Page {
   }
 
   loadPreset(id) {
+    this.ff = 0;
+    this.ffResolvers.splice(0).forEach(resolve => resolve());
     this.sim.load(id);
     this.particles = [];
     this.blueprintText = "";
+    if (this.dom) document.querySelector("#twin-comparison").hidden = true;
     this.syncDom();
     this.render();
   }
@@ -141,6 +145,12 @@ class Page {
   /** A fixed playbook, for visitors without an LLM key: the same methods the agents call. */
   async autoFix() {
     const s = this.sim;
+    if (s.locked || this.autoFixRunning) return;
+    this.autoFixRunning = true;
+    const before = this.metricsAfter();
+    const result = document.querySelector("#twin-comparison");
+    result.hidden = false;
+    result.textContent = "Running the deterministic resilience playbook…";
     const steps = [
       { pattern: "redis_cache" }, { pattern: "retry_backoff" },
       { pattern: "rate_limiter", target: "gateway", value: Math.round(s.targetRps * 1.3) },
@@ -149,13 +159,31 @@ class Page {
       { pattern: "autoscale", target: "worker", value: 12 },
       { pattern: "circuit_breaker", target: "db" }, { pattern: "read_replica", value: 1 },
     ];
-    for (const st of steps) { s.deploy(st); this.syncDom(); await this.settle(2); }
+    try {
+      let version = s.version;
+      for (const st of steps) {
+        if (s.version !== version || s.locked) { result.textContent = "Auto-fix stopped because the topology changed."; return; }
+        s.deploy(st);
+        version = s.version;
+        this.syncDom();
+        await this.settle(2);
+      }
+      await this.settle(14);
+      if (s.version !== version) { result.textContent = "Auto-fix stopped because the topology changed."; return; }
+      const after = this.metricsAfter();
+      result.textContent = `Auto-fix: p99 ${before.p99Ms} → ${after.p99Ms} ms · errors ${before.errorPct}% → ${after.errorPct}% · SLA ${after.slaMet ? "met" : "breached"}.`;
+    } finally {
+      this.autoFixRunning = false;
+    }
   }
 
   syncDom() {
+    if (!this.dom) return;
     const s = this.sim;
     document.querySelector("#sla-p99").value = s.sla.p99Ms;
     document.querySelector("#sla-err").value = s.sla.errorBudgetPct;
+    document.querySelector("#sla-p99").disabled = s.locked;
+    document.querySelector("#sla-err").disabled = s.locked;
     document.querySelector("#b-lock").disabled = s.locked;
     document.querySelector("#twin-lock").hidden = !s.locked;
     if (s.locked) {

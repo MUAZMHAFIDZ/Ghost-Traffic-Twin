@@ -1,0 +1,13 @@
+Ghost-Traffic-Twin
+Copyright 2026 MuazMHafidz
+
+The original Ghost-Traffic-Twin application is licensed under the Apache License,
+Version 2.0 (see LICENSE).
+
+This project incorporates and adapts the browser runtime from Cognizant AI Lab's
+agentic-web and nsdeploy projects, distributed under the Apache License 2.0.
+See runtime/LICENSE.txt and runtime/README.md for upstream license and modification
+information. Third-party components retain their applicable notices and licenses.
+
+https://github.com/cognizant-ai-labs/agentic-web
+https://github.com/cognizant-ai-lab/nsdeploy

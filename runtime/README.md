@@ -19,10 +19,9 @@ here.
 
 With the edits, each action the site's settings file (`agent-manifest.json`) lists under
 `agentTools` becomes a `website_<name>` tool for the agents whose `tools` list name it.
-Look-ups and undoable changes, such as
-filling in the booking form, run without asking. Only actions the site marks
-`irreversible`, like a booking, wait for the visitor to confirm. The AI model cannot
-change these marks.
+Ghost-Traffic-Twin read-only tools run without a mutation dialog. Every local
+`write` and `irreversible` tool requires runtime-owned confirmation after schema
+validation. The AI model cannot change these marks.
 
 Linked sites need one more edit. When this site calls a partner site's network, that
 network runs in this visitor's browser and on their key. In nsdeploy's runtime, the
@@ -41,7 +40,7 @@ Edited files. Each one has a line near its top saying that it was changed:
   may call, as older runtimes gave them. An older runtime, without toolbox agents, stops
   each agent that lists an action it may call with "Duplicate website tool". So a site
   built with them can be called only by sites with this runtime. Actions with the
-  `irreversible` effect ask the visitor first. A partner network never gets this site's
+  `write` or `irreversible` effect ask the visitor first. A partner network never gets this site's
   actions. It gets only the actions its own bridge shares with this site that its own
   `actions.agentTools` lists (`websiteToolRefusal`) and its own agents list. Reads run in
   a frame on the partner's origin. Writes run in the partner's own window, where the visitor
@@ -234,3 +233,10 @@ nsdeploy plans to move to a runtime built on the neuro-san TS package (nsdeploy 
 That runtime has no `website_*` tools yet. Before a site switches to it, move the edits
 above to it and check that it offers those tools and runs a partner network on the
 caller's model and step limit.
+
+Ghost-Traffic-Twin additionally modifies `engine.js`, `runner.js`, `remote.js`, `llm.js`,
+and `ui.js` to require explicit consent, exact peer names, HTTPS outside loopback,
+and user-selected peer origins under the closed default policy. Redirected
+public artifact and inference requests fail closed. Remote coded tools are disabled; REST
+toolboxes support reads with destination consent. These changes retain the
+upstream Apache 2.0 notices in `LICENSE.txt`.

@@ -128,6 +128,8 @@ export class LlmClient {
         method: "POST",
         headers,
         body: JSON.stringify(body),
+        credentials: "omit",
+        redirect: "error",
         signal,
       });
       if (!resp.ok) {

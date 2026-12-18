@@ -6,6 +6,7 @@
 <title>Ghost-Traffic-Twin · Chaos-test your architecture with AI agents</title>
 <meta name="description" content="An open agentic website: a browser-only digital twin of your microservice topology. Agents inject chaos, find the bottleneck, deploy resilience patterns live, and lock a tested blueprint.">
 <link rel="icon" href="favicon.svg">
+<link rel="agent-manifest" href="agent-manifest.json">
 <link rel="stylesheet" href="styles.css">
 <script type="module" src="site.js"></script>
 </head>
@@ -13,7 +14,7 @@
 <header class="top">
   <div>
     <h1><span class="ghost">👻</span> Ghost-Traffic-Twin</h1>
-    <p>Test the blast radius of your architecture before production, in your browser, for $0 of cloud. Agents break it, fix it and prove it.</p>
+    <p>Explore how microservice failures cascade, test resilience patterns and verify your simulated SLA before deployment.</p>
   </div>
   <div class="top-controls">
     <label>Topology <select id="twin-preset"></select></label>
@@ -39,6 +40,7 @@
         <button id="b-lock" class="lock">🔒 Lock blueprint</button>
         <button id="b-reset">Reset</button>
       </div>
+      <p id="twin-comparison" role="status" hidden></p>
       <div class="fields">
         <label>Load (rps) <input id="load-rps" type="number" min="100" max="200000" step="500" value="24000"></label>
         <label>SLA p99 (ms) <input id="sla-p99" type="number" min="20" max="5000" step="10"></label>
@@ -57,7 +59,7 @@
 <section id="assistant" class="assistant" aria-labelledby="assistant-heading">
   <h2 id="assistant-heading">Ask the architect agents</h2>
   <p>Try: <em>“Run a flash sale, find the bottleneck, fix it, then kill Redis at peak and adapt. Lock the blueprint when the SLA holds.”</em> Three agents cooperate: <b>twin_architect</b>, <b>chaos_engineer</b> and <b>resilience_advisor</b>.</p>
-  <p class="assistant-note">Bring your own key: Google Gemini (AI Studio), Otari, OpenRouter or any OpenAI-compatible provider. Your messages and the simulation state go to the provider you choose. You confirm the irreversible blueprint lock before it happens. Nothing runs on our server.</p>
+  <p class="assistant-note">Auto-fix above uses a deterministic simulation playbook without AI. To run the three agents, select a compatible AI provider and enter your key below. Your messages and simulation measurements go to that provider. Review and approve each agent-proposed change, including blueprint lock. All traffic and failures are simulated locally.</p>
   <p id="assistant-status" role="status">Connecting the assistant… If this message stays, the assistant could not load. The simulator above still works without it.</p>
   <div id="agent-app">
     <div data-ns-slot="header"></div>
