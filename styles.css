@@ -1,15 +1,17 @@
-:root{--bg:#070914;--panel:#0d1020;--line:rgba(255,255,255,.08);--ink:#e6edf7;--mute:#7b8aa5;--a1:#22d3ee;--a2:#e879f9;--crit:#f43f5e;--warn:#fbbf24}
+:root{color-scheme:dark;--bg:#070914;--panel:#0d1020;--line:rgba(255,255,255,.12);--ink:#e6edf7;--mute:#9cacc5;--a1:#22d3ee;--a2:#e879f9;--crit:#fb7185;--warn:#fbbf24}
 *{box-sizing:border-box}
 body{margin:0;background:radial-gradient(1200px 600px at 20% -10%,rgba(34,211,238,.10),transparent),radial-gradient(900px 500px at 100% 0,rgba(232,121,249,.10),transparent),var(--bg);color:var(--ink);font:15px/1.5 system-ui,sans-serif;padding:20px clamp(12px,3vw,40px) 40px}
 a{color:var(--a1)}
 .top{display:flex;justify-content:space-between;gap:16px;align-items:flex-end;flex-wrap:wrap;margin-bottom:16px}
 h1{margin:0;font-size:clamp(24px,4vw,36px);background:linear-gradient(90deg,var(--a1),var(--a2));-webkit-background-clip:text;background-clip:text;color:transparent}
 .top p{margin:4px 0 0;color:var(--mute);max-width:70ch}
-select,input{background:#0a0d1c;color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:6px 8px;font:inherit}
+select,input,textarea{background:#0a0d1c;color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:6px 8px;font:inherit}
+option,optgroup{background:#0a0d1c;color:var(--ink)}
+input::placeholder,textarea::placeholder{color:var(--mute);opacity:1}
 label{color:var(--mute);font-size:12px;display:grid;gap:4px}
 main{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:16px}
 @media(max-width:1000px){main{grid-template-columns:1fr}}
-.stage,.side>*{background:rgba(13,16,32,.8);border:1px solid var(--line);border-radius:16px;backdrop-filter:blur(8px)}
+.stage,.side>*{background:var(--panel);border:1px solid var(--line);border-radius:16px}
 .stage{padding:8px;position:relative;min-height:520px}
 #twin-canvas{width:100%;height:500px;display:block}
 .legend{font-size:11px;color:var(--mute);padding:4px 10px}
@@ -50,7 +52,21 @@ button:disabled{opacity:.4;cursor:not-allowed}
 #agent-app button{margin:0}
 #agent-app .ns-settings-body label{margin:4px 0;font-weight:400;color:var(--ns-fg);font-size:13px}
 #agent-app .ns-header{flex-wrap:wrap}
-#agent-app .ns-w-choice{color:#111}
+#agent-app :is(.ns-anode,.ns-modal-card,.ns-widget,.ns-tbox,.ns-w-choice,.ns-row){background:var(--ns-msgbg);color:var(--ns-fg)}
+#agent-app :is(.ns-modal-card pre,.ns-mact,.ns-row pre,.ns-tbox.leaf){background:var(--ns-panelbg);color:var(--ns-fg)}
+#agent-app .ns-w-choice:hover:not(:disabled),#agent-app .ns-tbox.active{background:#18384a;color:var(--ns-fg)}
+#agent-app :is(.ns-consent,.ns-node.origin){background:#332714;color:#fde68a}
+#agent-app :is(.ns-linker,.ns-row.k-mcp_call){background:#123238;color:var(--ns-fg)}
+#agent-app .ns-row.k-remote_call{background:#352037}
+#agent-app :is(.ns-row.k-error,.ns-row.status-error){background:#361e2a;color:#fecdd3}
+#agent-app :is(.ns-consent-sub,.ns-consent-req,.ns-consent-actions button.ghost,.ns-hint.warn){color:#fcd34d}
+#agent-app .ns-consent-done{color:#86efac}
+#agent-app :is(.ns-key-help a,.ns-openrouter-key a,.ns-otari-key a,.ns-rich a,.ns-w-cmeta){color:var(--a1)}
+#agent-app .ns-rich h1{background:none;color:var(--ink)}
+#agent-app .ns-w-btn:not(.ghost){background:var(--ns-primary);color:#fff}
+#agent-app .ns-modal-close{color:var(--ink)}
+dialog{background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:12px}
+dialog::backdrop{background:rgba(0,0,0,.7)}
 dialog.assistant-review{background:#0d1020;color:var(--ink);border:1px solid var(--a1);border-radius:16px;max-width:520px;padding:20px}
 dialog.assistant-review::backdrop{background:rgba(0,0,0,.7)}
 dialog.assistant-review dl{display:grid;grid-template-columns:auto 1fr;gap:4px 12px}

@@ -2,7 +2,7 @@
 // which both the page's buttons and the agents' website_* actions call.
 import { Sim, PRESETS } from "./js/sim.js";
 
-const COLORS = { ok: "#22d3ee", warn: "#fbbf24", crit: "#f43f5e", down: "#64748b", ink: "#e6edf7", mute: "#7b8aa5", panel: "#0d1020" };
+const COLORS = { ok: "#22d3ee", warn: "#fbbf24", crit: "#fb7185", down: "#64748b", ink: "#e6edf7", mute: "#9cacc5", panel: "#0d1020" };
 
 class Page {
   constructor() {
@@ -14,6 +14,9 @@ class Page {
     this.ffResolvers = [];
     this.dom = null;
     this.lastFrame = 0;
+    this.lastRender = 0;
+    this.lastMetricsRender = 0;
+    this.canvasVisible = true;
     this.blueprintText = "";
   }
 
@@ -108,6 +111,8 @@ class Page {
     this.ffResolvers.splice(0).forEach(resolve => resolve());
     this.sim.load(id);
     this.particles = [];
+    this.spawnAcc = {};
+    this.sp = [];
     this.blueprintText = "";
     if (this.dom) document.querySelector("#twin-comparison").hidden = true;
     this.syncDom();
@@ -137,6 +142,15 @@ class Page {
     $("#sla-err").addEventListener("change", (e) => this.sim.setSla({ errorBudgetPct: +e.target.value }));
     $("#load-rps").addEventListener("change", (e) => this.injectChaos({ kind: "traffic_spike", rps: +e.target.value }));
     window.addEventListener("resize", () => this.resize());
+    this.canvasObserver = new IntersectionObserver(([entry]) => {
+      this.canvasVisible = entry.isIntersecting;
+      if (!this.canvasVisible) {
+        this.particles = [];
+        this.sp = [];
+        this.spawnAcc = {};
+      }
+    });
+    this.canvasObserver.observe(this.dom.canvas);
     this.resize();
     this.syncDom();
     requestAnimationFrame((t) => this.frame(t));
@@ -194,7 +208,7 @@ class Page {
   resize() {
     const c = this.dom.canvas;
     const r = c.getBoundingClientRect();
-    const d = window.devicePixelRatio || 1;
+    const d = Math.min(window.devicePixelRatio || 1, 1.5);
     c.width = r.width * d; c.height = r.height * d;
     this.ctx.setTransform(d, 0, 0, d, 0, 0);
     this.W = r.width; this.H = r.height;
@@ -203,6 +217,7 @@ class Page {
     sp.width = sr.width * d; sp.height = sr.height * d;
     this.sctx.setTransform(d, 0, 0, d, 0, 0);
     this.SW = sr.width; this.SH = sr.height;
+    this.lastSparkSample = null;
   }
 
   pos(n) {
@@ -224,8 +239,16 @@ class Page {
     if (!this.sim.locked || this.ff > 0) {
       for (let a = simDt; a > 0; a -= 0.1) { this.sim.step(Math.min(0.1, a)); }
     }
-    this.stepParticles(dtReal, this.ff > 0 ? 6 : 1);
-    this.render();
+    if (this.canvasVisible && ts - this.lastRender >= 1000 / 30 - 1) {
+      this.stepParticles(Math.min(0.1, (ts - this.lastRender) / 1000), this.ff > 0 ? 6 : 1);
+      this.renderTopology();
+      this.lastRender = ts;
+    }
+    if (ts - this.lastMetricsRender >= 200) {
+      this.renderKpis();
+      this.renderSpark();
+      this.lastMetricsRender = ts;
+    }
     requestAnimationFrame((t) => this.frame(t));
   }
 
@@ -245,9 +268,9 @@ class Page {
     for (const e of s.edges) {
       const key = `${e.from}>${e.to}`;
       const child = s.node(e.to);
-      const rate = Math.min(90, 6 + Math.log10(1 + e.flow) * 18) * mult;
-      this.spawnAcc[key] = (this.spawnAcc[key] || 0) + rate * dt;
-      while (this.spawnAcc[key] >= 1 && this.particles.length < 1400) {
+      const rate = Math.min(24, 3 + Math.log10(1 + e.flow) * 5) * mult;
+      this.spawnAcc[key] = Math.min(2, (this.spawnAcc[key] || 0) + rate * dt);
+      while (this.spawnAcc[key] >= 1 && this.particles.length < 400) {
         this.spawnAcc[key] -= 1;
         const bad = child.own > 0.05 && Math.random() < Math.min(1, child.own * 1.2);
         const crawl = Math.min(1, Math.max(0.25, 1.2 - child.util * 0.6));
@@ -276,6 +299,13 @@ class Page {
   }
 
   render() {
+    if (!this.ctx) return;
+    if (this.canvasVisible) this.renderTopology();
+    this.renderKpis();
+    this.renderSpark();
+  }
+
+  renderTopology() {
     const g = this.ctx, s = this.sim;
     if (!g) { return; }
     g.clearRect(0, 0, this.W, this.H);
@@ -284,10 +314,10 @@ class Page {
       const child = s.node(e.to);
       const hot = child.own > 0.05;
       g.beginPath();
-      for (let i = 0; i <= 24; i++) {
-        const pt = this.edgePoint(e, i / 24);
-        i ? g.lineTo(pt.x, pt.y) : g.moveTo(pt.x, pt.y);
-      }
+      const a = this.pos(s.node(e.from)), b = this.pos(child);
+      const dx = Math.max(40, (b.x - a.x) * 0.5);
+      g.moveTo(a.x, a.y);
+      g.bezierCurveTo(a.x + dx, a.y, b.x - dx, b.y, b.x, b.y);
       g.strokeStyle = hot ? "rgba(244,63,94,.45)" : "rgba(130,160,220,.22)";
       g.lineWidth = 1.4;
       g.setLineDash(child.async ? [5, 5] : []);
@@ -295,15 +325,17 @@ class Page {
       g.setLineDash([]);
     }
     // particles
-    for (const p of this.particles) {
-      const pt = this.edgePoint(p.e, p.u);
+    for (const color of [COLORS.crit, COLORS.ok, COLORS.mute]) {
       g.beginPath();
-      g.fillStyle = p.bad ? COLORS.crit : p.e.flow > 0 ? COLORS.ok : COLORS.mute;
-      g.shadowColor = g.fillStyle; g.shadowBlur = 8;
-      g.arc(pt.x, pt.y, p.bad ? 2.6 : 2.2, 0, 7);
+      g.fillStyle = color;
+      for (const p of this.particles) {
+        if ((p.bad ? COLORS.crit : p.e.flow > 0 ? COLORS.ok : COLORS.mute) !== color) continue;
+        const pt = this.edgePoint(p.e, p.u), radius = p.bad ? 2.6 : 2.2;
+        g.moveTo(pt.x + radius, pt.y);
+        g.arc(pt.x, pt.y, radius, 0, Math.PI * 2);
+      }
       g.fill();
     }
-    g.shadowBlur = 0;
     (this.sp || []).forEach((q) => { g.fillStyle = `rgba(244,63,94,${Math.max(0, q.life * 2)})`; g.fillRect(q.x, q.y, 2, 2); });
     // nodes
     for (const n of s.nodes) {
@@ -311,9 +343,7 @@ class Page {
       const w = n.kind === "source" ? 76 : 138, h = 54;
       const st = s.status(n);
       const col = COLORS[st];
-      const pulse = st === "crit" ? 0.5 + 0.5 * Math.sin(performance.now() / 160) : 0;
       g.save();
-      g.shadowColor = col; g.shadowBlur = st === "ok" ? 8 : 14 + pulse * 14;
       g.fillStyle = COLORS.panel; g.strokeStyle = col; g.lineWidth = st === "ok" ? 1.2 : 2;
       this.rr(g, x - w / 2, y - h / 2, w, h, 12); g.fill(); g.stroke();
       g.restore();
@@ -335,8 +365,6 @@ class Page {
         }
       }
     }
-    this.renderKpis();
-    this.renderSpark();
   }
 
   rr(g, x, y, w, h, r) {
@@ -347,16 +375,21 @@ class Page {
   renderKpis() {
     const k = this.sim.kpi, sla = this.sim.sla, ok = this.sim.slaOk();
     const cell = (label, val, bad) => `<div class="kpi ${bad ? "bad" : ""}"><span>${label}</span><b>${val}</b></div>`;
-    this.dom.kpis.innerHTML =
+    const kpis =
       cell("p99 latency", `${k.p99} ms`, k.p99 > sla.p99Ms) + cell("error rate", `${k.err}%`, k.err > sla.errorBudgetPct) +
       cell("offered", `${k.rps.toLocaleString()} rps`, false) + cell("good", `${k.good.toLocaleString()} rps`, false) +
       cell("infra cost", `$${k.cost}/h`, false) + cell("SLA", this.sim.locked ? "LOCKED ✓" : ok ? "MET ✓" : "BREACH", !ok);
+    if (this.lastKpis !== kpis) { this.dom.kpis.innerHTML = kpis; this.lastKpis = kpis; }
     const rows = this.sim.events.slice(-9).reverse().map((e) => `<li class="${e.level}"><i>${e.t}s</i>${e.msg}</li>`).join("");
     if (this.lastLog !== rows) { this.dom.log.innerHTML = rows; this.lastLog = rows; }
   }
 
   renderSpark() {
     const g = this.sctx, h = this.sim.history, W = this.SW, H = this.SH;
+    const sample = h.at(-1), sla = this.sim.sla.p99Ms;
+    if (sample === this.lastSparkSample && sla === this.lastSparkSla) return;
+    this.lastSparkSample = sample;
+    this.lastSparkSla = sla;
     g.clearRect(0, 0, W, H);
     if (h.length < 2) { return; }
     const max = Math.max(this.sim.sla.p99Ms * 3, ...h.map((p) => p.p99));
