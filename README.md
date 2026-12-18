@@ -64,7 +64,12 @@ Open `http://127.0.0.1:8080/`. Select Flash Sale and Auto-fix to explore without
 
 ### Build a custom architecture
 
-Select **Edit topology** to start from the current design, or **Blank canvas** to start a draft. Click **Place node** and then the canvas; choose a node to rename it or change its type, capacity per instance, instance count and position. Drag nodes to reposition them. Select two endpoints and a call weight to create or update a directed connection. Select a connection to remove it. Apply the draft to validate and start simulating; cancel to discard it.
+Choose a **Topology template** and explore the running simulation, or select **Edit topology** to customize the current design. **Blank canvas** starts an independent empty draft.
+
+1. Choose a service in the visual palette (Users, Gateway, Database, Cache and others), then click the diagram to place it. Start an empty design with Users, the source of requests. Press Enter after choosing a type for automatic placement.
+2. Click a service to edit its name and type in Properties. Drag it to move it. Capacity, instance count and precise position are under Advanced service settings. Traffic settings control normal and peak requests per second.
+3. Click the selected service's **+** port or **Connect to?**, then click the destination service. A dashed preview follows the pointer; arrows show request direction. Click an arrow to edit its call weight or delete it. Delete a selected service via Properties or the Delete key on the canvas. The Find section provides an alternative to selecting items on the diagram.
+4. Follow the validation message until **Run simulation** is available. The draft has its own yellow status, and the live metrics still describe the previous design until the draft is applied. Cancel draft discards changes.
 
 A topology supports one traffic source, up to 40 nodes and 120 connections, with every node reachable from the source and no directed cycles. Weights represent independent fractions of upstream calls. Workers default to asynchronous processing and caches default to an 85% hit ratio. Applying a custom architecture resets the simulation history and resilience settings while retaining SLA targets. Reset reloads the last applied custom architecture. Auto-fix scales eligible custom services and adds database read replicas, reporting the measured outcome.
 

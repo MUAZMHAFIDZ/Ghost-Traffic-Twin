@@ -223,6 +223,10 @@ class Page {
     const s = this.sim;
     if (s.custom && !this.dom.preset.querySelector('option[value="custom"]')) this.dom.preset.add(new Option("Custom topology", "custom"));
     this.dom.preset.value = s.preset;
+    const drafting = !!this.editor?.draft;
+    this.dom.preset.disabled = drafting;
+    document.querySelector("#b-reset").disabled = drafting;
+    document.querySelector("#topology-mode").textContent = drafting ? "? Draft ? not running" : s.locked ? "? Blueprint locked" : "? Simulation running";
     document.querySelector("#edit-topology").disabled = s.locked;
     document.querySelector("#empty-topology").disabled = s.locked;
     document.querySelector("#b-killcache").disabled = s.locked || !s.nodes.some(n => n.kind === "db" || n.kind === "cache");
@@ -246,6 +250,8 @@ class Page {
     c.width = r.width * d; c.height = r.height * d;
     this.ctx.setTransform(d, 0, 0, d, 0, 0);
     this.W = r.width; this.H = r.height;
+    if (this.editor?.draft) this.editor.dirty = true;
+    document.querySelector(".canvas-pan").hidden = !this.editor?.draft || r.width <= c.parentElement.clientWidth;
     const sp = this.dom.spark;
     const sr = sp.getBoundingClientRect();
     sp.width = sr.width * d; sp.height = sr.height * d;
@@ -274,7 +280,7 @@ class Page {
     if (!this.sim.locked || this.ff > 0) {
       for (let a = simDt; a > 0; a -= 0.1) { this.sim.step(Math.min(0.1, a)); }
     }
-    if (this.canvasVisible && ts - this.lastRender >= 1000 / 30 - 1) {
+    if (this.canvasVisible && (!this.editor?.draft || this.editor.dirty) && ts - this.lastRender >= 1000 / 30 - 1) {
       if (!this.editor?.draft) this.stepParticles(Math.min(0.1, (ts - this.lastRender) / 1000), this.ff > 0 ? 6 : 1);
       this.renderTopology();
       this.lastRender = ts;

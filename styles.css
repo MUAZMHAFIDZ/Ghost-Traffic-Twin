@@ -75,10 +75,58 @@ dialog.assistant-review dt{color:var(--mute)}dialog.assistant-review dd{margin:0
 footer{margin-top:28px;color:var(--mute);font-size:12px;text-align:center}
 #twin-comparison { font-size: 0.85rem; line-height: 1.5; color: #b7d9e8; margin: 0.75rem 0; }
 
-.editor-toolbar{padding:4px 8px}
-#twin-canvas.editing{cursor:crosshair;touch-action:none}
-#topology-editor{border-top:1px solid var(--line);padding:12px}
-#topology-editor form{display:grid;gap:10px}
-.editor-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px}
-.editor-fields :is(select,input){width:100%;min-width:0}
-#topology-editor [role=status]{color:var(--warn);margin:0;font-size:13px}
+
+.stage [hidden],#draft-metrics[hidden]{display:none!important}
+.editor-toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:12px 14px}
+.editor-toolbar h2{font-size:19px;margin:6px 0 2px}
+.editor-toolbar p{margin:0;color:var(--mute);font-size:13px;max-width:66ch}
+.mode-pill{display:inline-block;font-size:12px;font-weight:600;color:#86efac;background:#123029;padding:4px 9px;border-radius:20px}
+.drafting .mode-pill{color:#fde68a;background:#332714}
+button.primary{background:#16465b;border-color:#28758b;color:#e0faff}
+button:focus-visible,select:focus-visible,input:focus-visible,summary:focus-visible,#twin-canvas.editing:focus-visible{outline:2px solid var(--a1);outline-offset:2px}
+main:has(.drafting){grid-template-columns:minmax(0,1fr)}
+.stage.drafting{display:grid;grid-template-columns:minmax(0,1fr) 290px;grid-template-rows:auto auto 1fr;gap:8px;min-height:0}
+.drafting .editor-toolbar,#editor-tools{grid-column:1/-1}
+#editor-tools{padding:0 14px}
+#editor-tools h3,#topology-editor h3{font-size:15px;margin:0 0 8px}
+#editor-tools small{font-weight:400;color:var(--mute);font-size:12px;margin-left:6px}
+.service-palette{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:6px}
+.service-palette button{display:flex;align-items:center;gap:8px;text-align:left;min-height:42px}
+.service-palette button span{font-size:19px;line-height:1}
+.service-palette button[aria-pressed=true]{background:#173346;border-color:var(--a1)}
+.editor-instructions{min-height:44px;display:flex;gap:8px;align-items:center;justify-content:space-between;font-size:13px;color:var(--mute)}
+.editor-instructions button{flex-shrink:0}
+.canvas-container{min-width:0}
+.drafting .canvas-container{border:1px solid var(--line);border-radius:12px;background-color:#0a0e1c;background-image:radial-gradient(#28334a 1px,transparent 1px);background-size:20px 20px;overflow:hidden}
+.canvas-scroll{overflow-x:auto}
+#twin-canvas.editing{min-width:720px;cursor:grab;touch-action:none;outline-offset:-3px}
+#twin-canvas.editing:active{cursor:grabbing}
+#twin-canvas[data-tool=place],#twin-canvas[data-tool=connect]{cursor:crosshair}
+.drafting .legend{display:none}
+#topology-editor{padding:12px;border:1px solid var(--line);border-radius:12px;background:#101527;min-width:0}
+#topology-editor form,#editor-node,#editor-edge,#topology-editor details[open]{display:grid;gap:10px}
+#topology-editor h4,#topology-editor p{margin:0;overflow-wrap:anywhere}
+#topology-editor :is(input,select){width:100%;min-width:0}
+#topology-editor details{border-top:1px solid var(--line);padding-top:8px}
+#topology-editor summary{font-size:13px;color:var(--mute);cursor:pointer}
+#editor-selection{display:grid;gap:10px;border-top:1px solid var(--line);padding-top:12px}
+.inspector-title{display:flex;justify-content:space-between;align-items:baseline;gap:6px}
+#editor-count,.editor-muted,#editor-no-selection{font-size:12px;color:var(--mute)}
+.editor-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.editor-validation{border-top:1px solid var(--line);padding-top:12px;display:grid;gap:8px}
+#editor-validation{color:var(--warn);font-size:13px}
+#editor-validation.valid{color:#86efac}
+#draft-metrics{margin:0;padding:10px 14px;color:#fde68a;font-size:13px}
+.drafting .canvas-pan{display:flex;justify-content:space-between;padding:6px;gap:5px}
+
+@media(max-width:1099px){
+  .stage.drafting{grid-template-columns:minmax(0,1fr)}
+  #topology-editor{grid-column:1}
+}
+@media(max-width:600px){
+  .editor-toolbar,#editor-tools{padding-inline:6px}
+  .service-palette{grid-template-columns:repeat(2,minmax(0,1fr))}
+  #editor-tools small{display:block;margin:0}
+  .editor-instructions{align-items:flex-start;padding:8px 0}
+  #twin-canvas.editing{height:380px}
+}

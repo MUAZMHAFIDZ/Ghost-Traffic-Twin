@@ -18,49 +18,92 @@
     <p>Explore how microservice failures cascade, test resilience patterns and verify your simulated SLA before deployment.</p>
   </div>
   <div class="top-controls">
-    <label>Topology <select id="twin-preset"></select></label>
+    <label>Topology template <select id="twin-preset"></select></label>
   </div>
 </header>
 
 <main>
   <section class="stage" aria-label="Live topology">
-    <div class="btns editor-toolbar">
-      <button id="edit-topology">Edit topology</button>
-      <button id="empty-topology">Blank canvas</button>
+    <div class="editor-toolbar">
+      <div>
+        <span id="topology-mode" class="mode-pill">? Simulation running</span>
+        <h2 id="topology-heading">Choose a starting design</h2>
+        <p id="topology-hint">Pick a template above, customize it, or build your own. Then test how it handles traffic.</p>
+      </div>
+      <div class="btns" id="topology-start">
+        <button id="edit-topology" class="primary">Edit topology</button>
+        <button id="empty-topology">+ Blank canvas</button>
+      </div>
     </div>
-    <canvas id="twin-canvas" role="img" aria-label="Live traffic flowing through the service topology"></canvas>
+    <div id="editor-tools" hidden>
+      <h3>Add services <small>Choose a type, then click the diagram.</small></h3>
+      <div id="editor-palette" class="service-palette" aria-label="Service types"></div>
+      <div class="editor-instructions">
+        <span id="editor-instruction" role="status"></span>
+        <button id="editor-stop" type="button" hidden>Cancel tool (Esc)</button>
+      </div>
+    </div>
+    <div class="canvas-container">
+      <div class="canvas-scroll">
+        <canvas id="twin-canvas" role="img" aria-label="Live traffic flowing through the service topology"></canvas>
+      </div>
+      <div class="canvas-pan" hidden><button id="editor-pan-left">? Scroll diagram</button><button id="editor-pan-right">Scroll diagram ?</button></div>
+    </div>
     <section id="topology-editor" hidden aria-label="Topology editor">
       <form novalidate>
-        <div class="editor-fields">
-          <label>Topology name <input name="name" maxlength="80"></label>
-          <label>Baseline rps <input name="baseline" type="number" min="100" max="66666"></label>
-          <label>Peak rps <input name="peak" type="number" min="100" max="200000"></label>
+        <div class="inspector-title"><h3>Properties</h3><span id="editor-count"></span></div>
+        <label>Design name <input name="name" maxlength="80" required></label>
+        <div id="editor-selection">
+          <p id="editor-no-selection">Select a service or an arrow to edit its details. Drag services to move them.</p>
+          <section id="editor-node" hidden>
+            <h4 id="editor-node-title"></h4>
+            <label>Service name <input name="label" maxlength="80" required></label>
+            <label>Service type <select name="kind"></select></label>
+            <p id="editor-kind-description" class="editor-muted"></p>
+            <div class="btns"><button type="button" id="editor-connect" class="primary">? Connect to?</button><button type="button" id="editor-delete" class="danger">Delete service</button></div>
+            <div id="editor-target" hidden><label>Connect to <select name="to"></select></label></div>
+            <details id="editor-node-advanced"><summary>Advanced service settings</summary>
+              <div id="editor-capacity" class="editor-fields">
+                <label>Capacity per instance (rps) <input name="cap" type="number" min="1" max="200000" step="any" required></label>
+                <label>Instances <input name="inst" type="number" min="1" max="24" required></label>
+              </div>
+              <div class="editor-fields">
+                <label>X position (0?1) <input name="x" type="number" min="0" max="1" step="any" required></label>
+                <label>Y position (0?1) <input name="y" type="number" min="0" max="1" step="any" required></label>
+              </div>
+            </details>
+          </section>
+          <section id="editor-edge" hidden>
+            <h4>Selected connection</h4>
+            <p id="editor-edge-title"></p>
+            <details><summary>Advanced connection settings</summary>
+              <label>Call weight (0.01?1) <input name="weight" type="number" min="0.01" max="1" step="any" required></label>
+              <p class="editor-muted">Fraction of incoming requests sent along this connection.</p>
+            </details>
+            <button type="button" id="editor-disconnect" class="danger">Delete connection</button>
+          </section>
+          <details><summary>Find a service or connection</summary>
+            <label>Service <select name="node"></select></label>
+            <label>Connection <select name="edge"></select></label>
+          </details>
         </div>
-        <div class="btns"><button type="button" id="editor-add">Place node</button><button type="button" id="editor-delete">Delete selected node</button></div>
-        <div class="editor-fields">
-          <label>Selected node <select name="node"></select></label>
-          <label>Service name <input name="label" maxlength="80"></label>
-          <label>Type <select name="kind"></select></label>
-          <label>Capacity / instance (rps) <input name="cap" type="number" min="1" max="200000" step="any" required></label>
-          <label>Instances <input name="inst" type="number" min="1" max="24" required></label>
-          <label>X position (0-1) <input name="x" type="number" min="0" max="1" step="any" required></label>
-          <label>Y position (0-1) <input name="y" type="number" min="0" max="1" step="any" required></label>
+        <details><summary>Traffic settings</summary>
+          <div class="editor-fields">
+            <label>Normal traffic (rps) <input name="baseline" type="number" min="100" max="66666" required></label>
+            <label>Peak traffic (rps) <input name="peak" type="number" min="100" max="200000" required></label>
+          </div>
+        </details>
+        <div class="editor-validation">
+          <p id="editor-validation" role="status"></p>
+          <p class="editor-muted">Running a draft starts a new simulation and resets test results.</p>
+          <div class="btns"><button type="submit" class="lock">Run simulation</button><button type="button" id="editor-cancel">Cancel draft</button></div>
         </div>
-        <button type="button" id="editor-update">Update node</button>
-        <div class="editor-fields">
-          <label>Connection <select name="edge"></select></label>
-          <label>From <select name="from"></select></label>
-          <label>To <select name="to"></select></label>
-          <label>Call weight (0.01-1) <input name="weight" type="number" min="0.01" max="1" step="0.01" value="1"></label>
-        </div>
-        <div class="btns"><button type="button" id="editor-connect">Add / update connection</button><button type="button" id="editor-disconnect">Remove connection</button></div>
-        <p role="status"></p>
-        <div class="btns"><button type="submit" class="lock">Apply topology</button><button type="button" id="editor-cancel">Cancel draft</button></div>
       </form>
     </section>
     <div class="legend"><i class="ok"></i>healthy <i class="warn"></i>saturating <i class="crit"></i>overloaded / dropping <i class="down"></i>down · red dots under a node = queue backlog</div>
   </section>
   <aside class="side">
+    <p id="draft-metrics" hidden>Live metrics below belong to the previous design until you run the draft.</p>
     <div id="twin-kpis" class="kpis"></div>
     <canvas id="twin-spark" aria-label="p99 latency over time"></canvas>
     <div class="controls">
