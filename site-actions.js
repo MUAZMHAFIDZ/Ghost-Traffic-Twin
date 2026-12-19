@@ -40,7 +40,7 @@ class SiteActions {
         type: "object", additionalProperties: false,
         properties: { nodes: { type: "array", items: { type: "string" }, description: "Optional node ids to limit the queue metrics; omit for all nodes." }, includeArchitecture: { type: "boolean", description: "Include full architecture for construction or editing." },
           includeSizing: { type: "boolean", description: "Include resource estimates, pricing, budget and before/current comparison." },
-          evaluateSavings: { type: "boolean", description: "Run 20-second isolated savings trials. Resource pricing tests scaling and cache outage; VPS pricing tests a smaller fleet and host outage. Includes sizing; no live mutation." } },
+          evaluateSavings: { type: "boolean", description: "Run 20-second isolated savings trials. Tests a smaller VPS fleet and host outage. Includes sizing; no live mutation." } },
       },
       execute: (args) => {
         const s = App.page.getState();
@@ -61,7 +61,7 @@ class SiteActions {
   static configureVps() {
     return {
       name: "configure_vps",
-      description: "Configure a local fixed-price fleet of identical virtual servers. Services share CPU, memory and storage reservations and replicas are spread where possible. Inspect first and pass the current version. Set requireSavings true to re-test and apply the exact qualified smaller fleet from evaluateSavings. Browser approval required.",
+      description: "Configure the default specifications and count of the local fixed-price VPS fleet. Individual host overrides are retained for remaining hosts. Services share CPU, memory and storage reservations and replicas are spread where possible. Inspect first and pass the current version. Set requireSavings true to re-test and apply the exact qualified smaller fleet from evaluateSavings. Browser approval required.",
       effect: "write",
       inputSchema: {
         type: "object", additionalProperties: false, required: ["expectedVersion", "vps"],
@@ -137,7 +137,7 @@ class SiteActions {
   static applyBudgetPlan() {
     return {
       name: "apply_budget_plan",
-      description: "Apply the version-checked combined scaling changes returned by inspect with evaluateSavings true. Re-tests the full combination for stable SLA at target load and positive savings before changing the local simulation. Preserves at least two instances per reduced non-database service and all database replicas. Only call when the visitor explicitly asks to apply savings; browser approval is required.",
+      description: "Compatibility action for prior scaling plans. A fixed VPS bill cannot be reduced by changing service counts alone. Use configure_vps with a qualified VPS reduction for savings. Browser approval is required.",
       effect: "write",
       inputSchema: {
         type: "object", additionalProperties: false, required: ["expectedVersion", "changes"],

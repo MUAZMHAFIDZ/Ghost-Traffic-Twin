@@ -2,15 +2,14 @@
 // which both the page's buttons and the agents' website_* actions call.
 import { Sim, PRESETS } from "./js/sim.js";
 import { TopologyEditor } from "./js/topology-editor.js";
-import { estimateSizing, SMALL_APP_PROFILES } from "./js/sizing.js";
+import { estimateSizing } from "./js/sizing.js";
 import { SizingPanel } from "./js/sizing-panel.js";
-import { DEFAULT_VPS } from "./js/placement.js";
 
 const COLORS = { ok: "#22d3ee", warn: "#fbbf24", crit: "#fb7185", down: "#64748b", ink: "#e6edf7", mute: "#9cacc5", panel: "#0d1020" };
 
 class Page {
   constructor() {
-    this.sim = new Sim("ecommerce");
+    this.sim = new Sim();
     this.particles = [];
     this.spawnAcc = {};
     this.speed = 1;
@@ -70,7 +69,7 @@ class Page {
     if (baseline.pricing !== this.sim.pricing) {
       baseline.pricing = this.sim.pricing;
       const pricing = baseline.previousDeploymentPricing || baseline.pricing;
-      baseline.totals = estimateSizing(baseline.nodes, pricing).totals;
+      baseline.totals = estimateSizing(baseline.nodes, pricing, [], baseline.metrics.offeredRps).totals;
     }
     return { label: baseline.label, before: { totals: baseline.totals, metrics: { ...baseline.metrics, costPerHourUsd: baseline.totals.hourlyUsd } },
       after: { totals: this.sim.sizing().totals, metrics: this.metricsAfter() } };
@@ -90,9 +89,7 @@ class Page {
     if (this.editor?.draft || this.autoFixRunning) return { ok: false, reason: "Finish the draft or Auto-fix first." };
     const before = this.sizingSnapshot("Before deployment change");
     before.previousDeploymentPricing = this.sim.pricing;
-    const result = args.vps === null && args.expectedVersion === this.sim.version
-      ? { ok: this.sim.setPricing({ ...this.sim.pricing, vps: null }), version: this.sim.version }
-      : this.sim.configureVps(args);
+    const result = this.sim.configureVps(args);
     if (!result.ok) return result;
     this.sizingBefore = before;
     this.syncDom();
@@ -153,7 +150,7 @@ class Page {
     if (!r.ok) { return r; }
     const md = `# Ghost-Traffic-Twin blueprint\n\nTested peak: **${r.testedPeakRps.toLocaleString()} req/s** · p99 **${r.p99Ms} ms** · errors **${r.errorPct}%** · estimated **$${r.costPerHourUsd.toFixed(2)}/h** · **$${r.sizing.totals.monthlyUsd.toFixed(2)}/mo**\n\n## Diagram\n\n\`\`\`mermaid\n${r.mermaid}\n\`\`\`\n\n## Declarative config\n\n\`\`\`yaml\n${r.yaml}\n\`\`\`\n`;
     this.blueprintText = md + "\n## Infrastructure sizing and cost (illustrative USD)\n\n"
-      + "The estimates, unit rates, sizing profiles and budget use the assumptions below.\n\n"
+      + "The VPS specifications, service reservations, traffic assumptions and budget are included below.\n\n"
       + "```json\n" + JSON.stringify(r.sizing, null, 2) + "\n```\n";
     this.download("ghost-twin-blueprint.md", this.blueprintText);
     this.syncDom();
@@ -197,10 +194,6 @@ class Page {
   loadPreset(id) {
     this.sizingBefore = this.sizingSnapshot("Before template / reset");
     this.editor?.close();
-    if (id === "small" && this.sim.preset !== id && !this.sim.pricing.vps) {
-      this.sizingBefore.previousDeploymentPricing = this.sim.pricing;
-      this.sim.pricing = { ...this.sim.pricing, budget: 30, profiles: SMALL_APP_PROFILES, vps: DEFAULT_VPS };
-    }
     this.sim.load(id);
     this.clearVisualState();
     this.syncDom();
@@ -217,7 +210,10 @@ class Page {
     on("#b-flash", () => this.injectChaos({ kind: "traffic_spike" }));
     on("#b-ddos", () => this.injectChaos({ kind: "traffic_spike", rps: Math.min(200000, this.sim.flashRps * 2) }));
     on("#b-steady", () => this.injectChaos({ kind: "steady" }));
-    on("#b-killcache", () => this.injectChaos({ kind: "kill_node", target: (this.sim.nodes.find(n => n.kind === "cache") || this.sim.nodes.find(n => n.kind === "db"))?.id }));
+    on("#b-killcache", () => {
+      const node = this.sim.nodes.find(n => n.kind === "cache") || this.sim.nodes.find(n => n.kind === "db");
+      if (node) this.injectChaos({ kind: node.up ? "kill_node" : "restore_node", target: node.id });
+    });
     on("#b-fix", () => this.autoFix());
     on("#b-lock", () => {
       const r = this.lockBlueprint();
@@ -256,10 +252,8 @@ class Page {
     const result = document.querySelector("#twin-comparison");
     result.hidden = false;
     result.textContent = "Running the deterministic resilience playbook…";
-    const steps = s.pricing.vps ? [{ pattern: "retry_backoff" }] : ["custom", "small"].includes(s.preset) ? [
+    let steps = ["custom", "small"].includes(s.preset) ? [
       { pattern: "retry_backoff" },
-      ...s.nodes.filter(n => n.kind !== "source" && n.kind !== "db" && n.up).map(n => ({ pattern: "autoscale", target: n.id, value: n.max })),
-      ...s.nodes.filter(n => n.kind === "db" && n.up && n.replicas < 3).map(n => ({ pattern: "read_replica", target: n.id, value: 3 })),
     ] : [
       { pattern: "redis_cache" }, { pattern: "retry_backoff" },
       { pattern: "rate_limiter", target: "gateway", value: Math.round(s.targetRps * 1.3) },
@@ -268,6 +262,10 @@ class Page {
       { pattern: "autoscale", target: "worker", value: 12 },
       { pattern: "circuit_breaker", target: "db" }, { pattern: "read_replica", value: 1 },
     ];
+    if (s.slaOk() && s.sizing().placement.allPlaced) steps = [];
+    const probe = Object.assign(Object.create(Sim.prototype), structuredClone(s));
+    for (const step of steps) probe.deploy(step);
+    if (!probe.sizing().placement.allPlaced) steps = [{ pattern: "retry_backoff" }];
     try {
       let version = s.version;
       for (const st of steps) {
@@ -313,6 +311,8 @@ class Page {
     document.querySelector("#topology-mode").textContent = drafting ? "? Draft ? not running" : s.locked ? "? Blueprint locked" : "? Simulation running";
     document.querySelector("#edit-topology").disabled = s.locked;
     document.querySelector("#empty-topology").disabled = s.locked;
+    const chaosNode = s.nodes.find(n => n.kind === "cache") || s.nodes.find(n => n.kind === "db");
+    document.querySelector("#b-killcache").textContent = chaosNode ? `${chaosNode.up ? "Fail" : "Restore"} ${chaosNode.label}` : "Fail service";
     document.querySelector("#b-killcache").disabled = s.locked || !s.nodes.some(n => n.kind === "db" || n.kind === "cache");
     document.querySelector("#load-rps").value = s.targetRps;
     document.querySelector("#sla-p99").value = s.sla.p99Ms;
@@ -513,7 +513,7 @@ class Page {
     const kpis =
       cell("p99 latency", `${k.p99} ms`, k.p99 > sla.p99Ms) + cell("error rate", `${k.err}%`, k.err > sla.errorBudgetPct) +
       cell("offered", `${k.rps.toLocaleString()} rps`, false) + cell("good", `${k.good.toLocaleString()} rps`, false) +
-      cell("est. infra cost", `$${this.sim.sizing().totals.hourlyUsd.toFixed(2)}/h`, false) + cell("SLA", this.sim.locked ? "LOCKED ✓" : ok ? "MET ✓" : "BREACH", !ok);
+      cell("est. VPS bill", `$${this.sim.sizing().totals.monthlyUsd.toFixed(2)}/mo`, false) + cell("SLA", this.sim.locked ? "LOCKED ✓" : ok ? "MET ✓" : "BREACH", !ok);
     if (this.lastKpis !== kpis) { this.dom.kpis.innerHTML = kpis; this.lastKpis = kpis; }
     const events = this.sim.events.slice(-9).reverse();
     const key = JSON.stringify(events);

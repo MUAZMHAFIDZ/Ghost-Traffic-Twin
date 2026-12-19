@@ -124,7 +124,7 @@
       </div>
       <p id="twin-comparison" role="status" hidden></p>
       <div class="fields">
-        <label>Load (rps) <input id="load-rps" type="number" min="100" max="200000" step="500" value="24000"></label>
+        <label>Load (rps) <input id="load-rps" type="number" min="100" max="200000" step="1" value="200"></label>
         <label>SLA p99 (ms) <input id="sla-p99" type="number" min="20" max="5000" step="10"></label>
         <label>Error budget (%) <input id="sla-err" type="number" min="0.01" max="20" step="0.1"></label>
       </div>
@@ -134,94 +134,67 @@
 </main>
 
 <section id="sizing" class="sizing" aria-labelledby="sizing-heading">
-  <h2 id="sizing-heading">Infrastructure sizing &amp; cost</h2>
-  <p class="sizing-note">Running architecture · illustrative USD estimates for continuously provisioned resources. Edit assumptions to match your workload and budget.</p>
+  <h2 id="sizing-heading">Infrastructure &amp; hosting</h2>
+  <p class="sizing-note">Plan shared VPS resources with editable prices and per-service reservations. Example values are illustrative; simulated throughput is a separate workload assumption.</p>
   <div class="sizing-summary">
-    <div><span>Estimated monthly</span><strong id="sizing-monthly"></strong></div>
-    <div><span>Estimated hourly</span><strong id="sizing-hourly"></strong></div>
+    <div><span>Estimated monthly VPS bill</span><strong id="sizing-monthly"></strong></div>
+    <div><span>Reservations requested</span><strong id="sizing-resources"></strong></div>
     <div><span>Budget</span><strong id="sizing-budget"></strong></div>
   </div>
-  <p id="sizing-resources"></p>
-  <p id="sizing-breakdown" class="sizing-note"></p>
-  <section class="sizing-tradeoff" aria-labelledby="placement-heading">
-    <h3 id="placement-heading">Deployment &amp; VPS placement</h3>
-    <p class="sizing-note">Share a single VPS or spread service copies across a fleet. Try the Small web app template for a single-host starting point.</p>
-    <form id="vps-form">
-      <fieldset>
-        <label>Deployment model <select name="mode"><option value="resources">Per-resource pricing</option><option value="vps">Shared VPS fleet</option></select></label>
-        <div class="sizing-fields" id="vps-fields"></div>
-        <div class="btns"><button type="submit">Apply deployment</button></div>
-      </fieldset>
-    </form>
-    <p id="vps-feedback" class="sizing-note" role="status"></p>
-    <div id="vps-placement" hidden>
-      <p id="vps-summary" role="status"></p>
-      <div class="sizing-scroll" tabindex="0" aria-label="Virtual server allocations">
-        <table class="sizing-table"><thead><tr><th>VPS</th><th>vCPU used / usable</th><th>RAM GiB used / usable</th><th>Disk GiB used / usable</th><th>Allocated service copies</th><th>Chaos test</th></tr></thead><tbody id="vps-hosts"></tbody></table>
-      </div>
-      <p id="vps-unplaced" class="sizing-note"></p>
-      <p class="sizing-note">Whole service copies must fit all reservations. Host failure makes its copies unavailable without repacking. Database read replicas cannot promote automatically. The fleet bill includes unused and offline hosts.</p>
+  <form id="vps-form">
+    <fieldset>
+      <legend>VPS fleet</legend>
+      <div class="sizing-fields" id="vps-fields"></div>
+      <button type="submit">Apply deployment</button>
+    </fieldset>
+  </form>
+  <p id="vps-feedback" class="sizing-note" role="status"></p>
+  <div id="vps-placement">
+    <p id="vps-summary" role="status"></p>
+    <div class="sizing-scroll" tabindex="0" aria-label="Virtual server allocations">
+      <table class="sizing-table"><thead><tr><th>VPS / bill</th><th>vCPU</th><th>RAM GiB</th><th>Disk GiB</th><th>Allocated copies</th><th>Chaos test</th></tr></thead><tbody id="vps-hosts"></tbody></table>
     </div>
-  </section>
-  <details open>
-    <summary>Service resource and cost breakdown</summary>
-    <div class="sizing-scroll" tabindex="0" aria-label="Service estimates, scroll horizontally for all columns">
-      <table class="sizing-table">
-        <thead><tr><th>Service</th><th>Technology</th><th>Instances</th><th>vCPU</th><th>RAM GiB</th><th>Storage GiB</th><th>Mbps</th><th>GB/mo</th><th>CPU $/mo</th><th>RAM $/mo</th><th>Storage $/mo</th><th>Network $/mo</th><th>$/h</th><th>$/mo</th></tr></thead>
-        <tbody id="sizing-services"></tbody>
-      </table>
-    </div>
-  </details>
+    <p id="vps-unplaced" class="sizing-note"></p>
+  </div>
   <details>
-    <summary>Pricing, budget &amp; calculation assumptions</summary>
-    <form id="sizing-pricing">
-      <fieldset>
-        <legend>Planning inputs</legend>
-        <div class="sizing-fields"></div>
-        <details>
-          <summary>Per-service sizing profiles</summary>
-          <div class="sizing-scroll" tabindex="0" aria-label="Editable sizing heuristics">
-            <table class="sizing-table">
-              <thead><tr><th>Type</th><th>RPS/vCPU</th><th>Min vCPU</th><th>RAM GiB/vCPU</th><th>Min storage GiB</th><th>Storage GiB/vCPU</th></tr></thead>
-              <tbody id="sizing-profiles"></tbody>
-            </table>
-          </div>
-        </details>
-        <div class="btns"><button type="submit">Apply estimates</button><button type="button" id="sizing-defaults">Restore default estimates</button></div>
-      </fieldset>
-    </form>
-    <ul id="sizing-assumptions" class="sizing-note"></ul>
+    <summary>Individual VPS specifications</summary>
+    <p class="sizing-note">Override the fleet defaults for any host. Clear an override to use the fleet defaults again.</p>
+    <form id="vps-overrides"><fieldset>
+      <div class="sizing-scroll"><table class="sizing-table"><thead><tr><th>VPS</th><th>Custom specs</th><th>vCPU</th><th>RAM GiB</th><th>Disk GiB</th><th>OS reserve %</th><th>USD/mo</th></tr></thead><tbody id="vps-override-rows"></tbody></table></div>
+      <button type="submit">Apply host specifications</button>
+    </fieldset></form>
   </details>
-  <details id="sizing-comparison" open hidden>
+  <form id="service-allocation">
+    <fieldset>
+      <legend>Service reservations per copy</legend>
+      <p class="sizing-note">Edit CPU, memory and disk for each service. Choose Auto or a specific VPS for each copy.</p>
+      <div class="sizing-scroll" tabindex="0" aria-label="Editable service allocations">
+        <table class="sizing-table"><thead><tr><th>Service</th><th>Copies</th><th>vCPU</th><th>RAM GiB</th><th>Disk GiB</th><th>Placement</th></tr></thead><tbody id="sizing-services"></tbody></table>
+      </div>
+      <div class="btns"><button type="submit">Apply reservations &amp; placement</button><button type="button" id="sizing-defaults">Reset service reservations</button></div>
+    </fieldset>
+  </form>
+  <form id="sizing-pricing">
+    <fieldset>
+      <legend>Traffic &amp; budget assumptions</legend>
+      <div class="sizing-fields"></div>
+      <button type="submit">Apply assumptions</button>
+    </fieldset>
+  </form>
+  <p id="sizing-breakdown" class="sizing-note"></p>
+  <details><summary>Model assumptions</summary><ul id="sizing-assumptions" class="sizing-note"></ul></details>
+  <details id="sizing-comparison" hidden>
     <summary>Architecture comparison</summary>
-    <p class="sizing-note">Before the last change versus current live measurements. Deployment changes retain their own prior estimate; other comparisons use current pricing. Check offered load and SLA targets.</p>
-    <div class="sizing-scroll">
-      <table class="sizing-table"><thead><tr><th>Metric</th><th>Before</th><th>Current</th></tr></thead><tbody></tbody></table>
-    </div>
+    <div class="sizing-scroll"><table class="sizing-table"><thead><tr><th>Metric</th><th>Before</th><th>Current</th></tr></thead><tbody></tbody></table></div>
   </details>
   <div class="sizing-tradeoff">
-    <h3 id="sizing-tradeoff-heading">Explore lower-cost scaling</h3>
-    <p id="sizing-tradeoff-note" class="sizing-note">Test up to three independent reductions and search for a combined budget plan at the current target load. Keep at least two instances in reduced services and preserve database replicas. A separate cache outage trial compares failure behavior when available.</p>
+    <h3>Explore lower-cost deployment</h3>
+    <p class="sizing-note">When multiple VPSs are rented, test a smaller fleet at the same simulated workload, including a host outage comparison.</p>
     <button id="sizing-test" type="button">Test lower-cost options</button>
     <div id="sizing-trials" hidden>
-      <p class="sizing-note"></p>
-      <p class="sizing-empty" hidden>No eligible up-and-running non-database service has more than two instances.</p>
-      <div class="sizing-scroll">
-        <table class="sizing-table"><thead><tr><th>Service</th><th>Instances</th><th>Savings/mo</th><th>p99</th><th>Errors</th><th>SLA</th><th>Budget</th></tr></thead><tbody></tbody></table>
-      </div>
-      <div class="budget-plan">
-        <h3>Combined budget plan</h3>
-        <p id="budget-plan-summary" class="sizing-note"></p>
-        <div id="budget-plan-details" hidden>
-          <ul id="budget-plan-changes"></ul>
-          <p id="budget-plan-outage" class="sizing-note" hidden></p>
-          <button id="budget-plan-apply" type="button">Apply tested scaling plan</button>
-        </div>
-      </div>
-      <p id="vps-reduction" class="sizing-note" hidden></p>
+      <p id="vps-reduction" class="sizing-note"></p>
       <button id="vps-reduction-apply" type="button" hidden>Apply tested VPS reduction</button>
     </div>
-    <p id="budget-plan-feedback" role="status" hidden></p>
   </div>
 </section>
 

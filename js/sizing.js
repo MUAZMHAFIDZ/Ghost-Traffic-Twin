@@ -1,113 +1,68 @@
-import { planPlacement, validateVps } from "./placement.js";
+import { DEFAULT_VPS, planPlacement, validateVps } from "./placement.js";
 
-// Illustrative capacity planning model. All rates are editable USD assumptions.
 export const DEFAULT_PRICING = Object.freeze({
-  cpuHour: 0.035, ramGiBHour: 0.005, storageGiBMonth: 0.10,
-  networkGB: 0.01, hours: 730, utilizationPct: 10, payloadKB: 2, budget: 5000,
+  vps: DEFAULT_VPS, hours: 730, averageRps: 10, payloadKB: 2, budget: 30,
 });
 
-// RPS per vCPU, minimum vCPU, GiB RAM per vCPU, minimum GiB storage,
-// and GiB storage per vCPU. These are planning heuristics, not benchmarks.
-export const PROFILES = {
-  gateway: [2000, 1, 2, 10, 2],
-  auth: [1000, 1, 2, 10, 2],
-  service: [1000, 1, 2, 10, 2],
-  backend: [1000, 1, 2, 10, 2],
-  worker: [500, 1, 2, 10, 2],
-  db: [1000, 2, 4, 100, 20],
-  cache: [15000, 1, 4, 10, 2],
-  queue: [10000, 2, 4, 50, 10],
-};
-
-// A deliberately modest example workload. Users should replace these estimates
-// with their application's measured CPU, memory and persistent storage requirements.
-export const SMALL_APP_PROFILES = {
-  ...PROFILES,
-  gateway: [4000, 0.25, 2, 5, 2],
-  backend: [2000, 0.5, 3, 8, 2],
-  db: [1000, 1, 2, 35, 20],
-};
-
+// Illustrative reservations per running copy for a lightweight self-hosted stack.
+// Capacity and latency in the queue simulator are independent workload inputs.
+export const PROFILES = Object.freeze({
+  gateway: [0.15, 0.25, 1],
+  auth: [0.25, 0.5, 2],
+  service: [0.25, 0.5, 2],
+  backend: [0.5, 0.75, 4],
+  worker: [0.25, 0.5, 2],
+  db: [0.65, 1.5, 15],
+  cache: [0.15, 0.5, 1],
+  queue: [0.25, 0.5, 4],
+});
+export const RESOURCE_KEYS = ["vcpu", "ramGiB", "storageGiB"];
+export const PROFILE_BOUNDS = [[0.01, 256], [0.01, 4096], [0, 1000000]];
 export const PRICING_FIELDS = [
-  ["cpuHour", "USD / vCPU-hour", 0, 100, 0.001],
-  ["ramGiBHour", "USD / GiB RAM-hour", 0, 100, 0.001],
-  ["storageGiBMonth", "USD / GiB storage-month", 0, 10000, 0.01],
-  ["networkGB", "USD / GB network", 0, 100, 0.001],
-  ["hours", "Hours / month", 1, 744, 1],
-  ["utilizationPct", "Average capacity used (%)", 0, 100, 1],
+  ["averageRps", "Average external RPS (monthly)", 0, 200000, 0.1],
   ["payloadKB", "Outbound KB / request", 0.01, 10000, 0.01],
+  ["hours", "Hours / month", 1, 744, 1],
   ["budget", "Monthly budget (USD)", 0, 1e12, 1],
 ];
 
-export const PROFILE_BOUNDS = [[1, 200000], [0.1, 256], [0.25, 128], [0, 1000000], [0, 10000]];
-
 export const ASSUMPTIONS = [
-  "Illustrative USD rates and engineering heuristics; no cloud provider quote or hardware benchmark.",
-  "Technology, language and framework choices describe the planned stack. Resource heuristics depend on the service kind and configured capacity; tune profiles and RPS for each intended workload using benchmarks.",
-  "Per-instance vCPU = max(minimum, ceil(capacity RPS / RPS per vCPU)); RAM = vCPU × profile ratio; storage = max(profile minimum, vCPU × storage ratio).",
-  "All configured instances and database read replicas are provisioned continuously, even during simulated failures. The source is external and has no infrastructure charge.",
-  "Network Mbps = capacity RPS × all provisioned copies × outbound KB × 8 / 1000. Monthly GB = Mbps / 8 × 3600 × monthly hours × average capacity utilization / 100 / 1000. Decimal KB/GB, binary GiB for RAM and storage.",
-  "Network is a capacity-based outbound traffic proxy, including a full allocation per read replica. Actual traffic, replication, cache savings and transfer billing depend on workload and provider.",
-  "Monthly cost = vCPU × CPU rate × hours + RAM × RAM rate × hours + storage × storage rate + network GB × network rate. Hourly cost = monthly / hours.",
-  "Rate limiting, circuit breaking and retry backoff are included in the service allocation. Cache and read replicas add resources; software controls and routing affect simulated SLA.",
-  "Excludes managed-service premiums, backups, IOPS, taxes, discounts, AI inference and other provider-specific charges. Storage retention and availability need separate validation.",
+  "CPU, RAM and disk are editable per-copy reservations for an illustrative lightweight stack, independent of simulated RPS. Replace them with measurements for your actual application, data and technology.",
+  "The queue simulator uses independently configured throughput and latency. Passing its SLA does not establish real hardware performance.",
+  "The fixed bill sums all rented VPS prices, including idle and offline hosts. OS reserve is deducted from each host before placement.",
+  "Network bandwidth uses scenario offered RPS × outbound KB per external request × 8 / 1000. Monthly transfer uses average external RPS × payload KB × 3600 × hours / 1000000 (decimal GB).",
+  "Outbound estimates assume one response per external request; internal transfers, replication, ingress, bandwidth overages, taxes, backups and AI inference are excluded.",
+  "Whole copies must fit CPU, RAM and storage reservations. Auto placement spreads replicas where possible; pinned copies stay on their selected host. Host outages do not repack or promote database replicas.",
 ];
 
 export function validatePricing(pricing) {
-  return (pricing.vps == null || validateVps(pricing.vps)) && PRICING_FIELDS.every(([key, , min, max]) =>
-    Number.isFinite(pricing[key]) && pricing[key] >= min && pricing[key] <= max)
-    && Object.keys(PROFILES).every(kind => {
-      const profile = (pricing.profiles || PROFILES)[kind];
-      return Array.isArray(profile) && profile.length === PROFILE_BOUNDS.length
-        && PROFILE_BOUNDS.every(([min, max], i) => Number.isFinite(profile[i]) && profile[i] >= min
-          && profile[i] <= max);
-    });
+  return validateVps(pricing.vps)
+    && PRICING_FIELDS.every(([key, , min, max]) => Number.isFinite(pricing[key]) && pricing[key] >= min && pricing[key] <= max)
+    && Object.values(pricing.allocations || {}).every(profile => Array.isArray(profile) && profile.length === 3
+      && PROFILE_BOUNDS.every(([min, max], i) => Number.isFinite(profile[i]) && profile[i] >= min && profile[i] <= max))
+    && Object.values(pricing.assignments || {}).every(id => /^vps-([1-9]|[1-5][0-9]|6[0-4])$/.test(id))
+    && Object.entries(pricing.hostOverrides || {}).every(([id, spec]) =>
+      /^vps-([1-9]|[1-5][0-9]|6[0-4])$/.test(id) && spec && Object.keys(spec).every(key => ["vcpu", "ramGiB", "storageGiB", "reservePct", "monthlyUsd"].includes(key))
+      && validateVps({ ...pricing.vps, ...spec }));
 }
 
-export function estimateSizing(nodes, pricing, failedHosts = []) {
-  const { profiles = PROFILES, ...rates } = pricing;
+export function estimateSizing(nodes, pricing, failedHosts = [], offeredRps = 0) {
   const services = nodes.filter(n => n.kind !== "source").map(n => {
-    const [rpsPerCpu, minCpu, ramRatio, minStorage, storageRatio] = profiles[n.kind];
+    const allocation = Object.hasOwn(pricing.allocations || {}, n.id) ? pricing.allocations[n.id] : PROFILES[n.kind];
     const copies = n.inst + (n.replicas || 0);
-    const perCpu = Math.max(minCpu, pricing.vps ? n.cap / rpsPerCpu : Math.ceil(n.cap / rpsPerCpu));
-    const vcpu = perCpu * copies;
-    const ramGiB = vcpu * ramRatio;
-    const storageGiB = Math.max(minStorage, perCpu * storageRatio) * copies;
-    const networkMbps = n.cap * copies * pricing.payloadKB * 8 / 1000;
-    const networkGB = networkMbps / 8 * 3600 * pricing.hours * pricing.utilizationPct / 100 / 1000;
-    const costs = {
-      cpu: vcpu * pricing.cpuHour * pricing.hours,
-      ram: ramGiB * pricing.ramGiBHour * pricing.hours,
-      storage: storageGiB * pricing.storageGiBMonth,
-      network: networkGB * pricing.networkGB,
-    };
-    const monthlyUsd = Object.values(costs).reduce((sum, value) => sum + value, 0);
-    return { id: n.id, label: n.label, kind: n.kind, technology: n.technology ?? "Generic", capacityRpsPerInstance: n.cap,
-      instances: n.inst, readReplicas: n.replicas || 0, vcpu, ramGiB, storageGiB, networkMbps, networkGB,
-      costs, monthlyUsd, hourlyUsd: monthlyUsd / pricing.hours };
+    const perCopy = Object.fromEntries(RESOURCE_KEYS.map((key, i) => [key, allocation[i]]));
+    return { id: n.id, label: n.label, kind: n.kind, technology: n.technology ?? "Generic",
+      capacityRpsPerInstance: n.cap, instances: n.inst, readReplicas: n.replicas || 0, perCopy,
+      ...Object.fromEntries(RESOURCE_KEYS.map(key => [key, perCopy[key] * copies])) };
   });
-  const totals = Object.fromEntries(["vcpu", "ramGiB", "storageGiB", "networkMbps", "networkGB", "monthlyUsd", "hourlyUsd"]
-    .map(key => [key, services.reduce((sum, row) => sum + row[key], 0)]));
-  totals.costs = Object.fromEntries(["cpu", "ram", "storage", "network"]
-    .map(key => [key, services.reduce((sum, row) => sum + row.costs[key], 0)]));
-  const placement = pricing.vps ? planPlacement(services, pricing.vps, failedHosts) : null;
-  let assumptions = ASSUMPTIONS;
-  if (placement) {
-    // The VPS bill includes bundled resources; demand is still reported per service.
-    for (const row of services) {
-      row.costs = { cpu: 0, ram: 0, storage: 0, network: 0 };
-      row.monthlyUsd = row.hourlyUsd = 0;
-    }
-    totals.costs = { cpu: 0, ram: 0, storage: 0, network: 0, hosting: placement.monthlyUsd };
-    totals.monthlyUsd = placement.monthlyUsd;
-    totals.hourlyUsd = placement.monthlyUsd / pricing.hours;
-    assumptions = [...ASSUMPTIONS.filter(text => !text.startsWith("Monthly cost =") && !text.startsWith("Per-instance vCPU =")),
-      "VPS per-copy vCPU = max(minimum, capacity RPS / RPS per vCPU), allowing fractional CPU reservations. RAM = vCPU × profile ratio; storage = max(profile minimum, vCPU × storage ratio).",
-      "VPS mode charges the fixed monthly fleet price, including offline and idle hosts. Per-service resources are reservation demand. Service costs are bundled; network demand is informational and bandwidth overages are excluded.",
-      "Each identical VPS reserves the configured percentage of CPU, RAM and storage. Whole copies must fit within all three remaining resources. Deterministic placement spreads replicas when possible; unplaced copies contribute no capacity. No CPU overcommit, paging, storage IOPS, dynamic rescheduling or automatic database promotion is modeled."];
-  }
-  return { pricing: rates, profileColumns: ["rpsPerVcpu", "minimumVcpu", "ramGiBPerVcpu", "minimumStorageGiB", "storageGiBPerVcpu"],
-    profiles, assumptions, services, totals, placement,
+  const placement = planPlacement(services, pricing.vps, failedHosts, pricing.assignments, pricing.hostOverrides);
+  const totals = Object.fromEntries(RESOURCE_KEYS.map(key => [key, services.reduce((sum, row) => sum + row[key], 0)]));
+  totals.networkMbps = offeredRps * pricing.payloadKB * 8 / 1000;
+  totals.networkGB = pricing.averageRps * pricing.payloadKB * 3600 * pricing.hours / 1000000;
+  totals.monthlyUsd = placement.monthlyUsd;
+  totals.hourlyUsd = totals.monthlyUsd / pricing.hours;
+  totals.costs = { hosting: totals.monthlyUsd };
+  return { pricing, assumptions: ASSUMPTIONS, services, totals, placement,
+    workload: { scenarioOfferedRps: offeredRps, averageExternalRps: pricing.averageRps, outboundKBPerRequest: pricing.payloadKB },
     budget: { targetUsd: pricing.budget, withinBudget: totals.monthlyUsd <= pricing.budget,
       remainingUsd: pricing.budget - totals.monthlyUsd } };
 }

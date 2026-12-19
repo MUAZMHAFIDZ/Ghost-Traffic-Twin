@@ -1,6 +1,6 @@
 import { validateTopology } from "./topology.js";
-import { DEFAULT_PRICING, SMALL_APP_PROFILES, estimateSizing, validatePricing } from "./sizing.js";
-import { DEFAULT_VPS, VPS_FIELDS, validateVps } from "./placement.js";
+import { DEFAULT_PRICING, estimateSizing, validatePricing } from "./sizing.js";
+import { VPS_FIELDS, validateVps } from "./placement.js";
 
 // Ghost-Traffic-Twin: deterministic fluid queueing simulation of a microservice topology.
 // Pure logic, no DOM, so Node tests and the page share one set of rules.
@@ -59,14 +59,14 @@ const DT = 0.1;
 const BUDGET_TRIAL_LIMIT = 12;
 
 export class Sim {
-  constructor(preset = "ecommerce") {
-    this.pricing = preset === "small" ? { ...DEFAULT_PRICING, budget: 30, profiles: SMALL_APP_PROFILES, vps: DEFAULT_VPS } : DEFAULT_PRICING;
+  constructor(preset = "small") {
+    this.pricing = structuredClone(DEFAULT_PRICING);
     this.load(preset);
   }
 
   sizing() {
     if (this.sizingVersion !== this.version || this.sizingPricing !== this.pricing) {
-      this.sizingCache = estimateSizing(this.nodes, this.pricing, this.failedHosts);
+      this.sizingCache = estimateSizing(this.nodes, this.pricing, this.failedHosts, this.targetRps);
       this.sizingVersion = this.version;
       this.sizingPricing = this.pricing;
     }
@@ -76,8 +76,9 @@ export class Sim {
   setPricing(pricing) {
     if (this.locked || !validatePricing(pricing)) return false;
     const capacityChanged = JSON.stringify(this.pricing.vps ?? null) !== JSON.stringify(pricing.vps ?? null)
-      || !!pricing.vps && JSON.stringify(this.pricing.profiles ?? null) !== JSON.stringify(pricing.profiles ?? null);
-    this.pricing = structuredClone(pricing);
+      || ["allocations", "assignments", "hostOverrides"].some(key => JSON.stringify(this.pricing[key] ?? {}) !== JSON.stringify(pricing[key] ?? {}));
+    this.pricing = structuredClone({ ...pricing,
+      hostOverrides: Object.fromEntries(Object.entries(pricing.hostOverrides || {}).filter(([id]) => Number(id.slice(4)) <= pricing.vps.count)) });
     this.failedHosts = this.failedHosts.filter(id => pricing.vps && Number(id.slice(4)) <= pricing.vps.count);
     if (capacityChanged) this.bump();
     else this.version++;
@@ -114,43 +115,10 @@ export class Sim {
       allPlaced: trial.sizing().placement?.allPlaced ?? true };
   }
 
-  // Search bounded, cumulative reductions in descending per-instance cost.
-  // Retain only combinations that meet the steady target-load SLA.
-  budgetPlan(baseline, candidates) {
-    const changes = new Map(), rejected = new Set();
-    let result = baseline, attempts = 0;
-    const targetUsd = this.pricing.budget;
-    while (baseline.stableSla && result.monthlyUsd > targetUsd && attempts < BUDGET_TRIAL_LIMIT) {
-      const row = candidates.find(row => !rejected.has(row.id) && (changes.get(row.id) ?? row.instances) > 2);
-      if (!row) break;
-      const proposed = new Map(changes);
-      proposed.set(row.id, (changes.get(row.id) ?? row.instances) - 1);
-      const trial = this.scalingProbe([...proposed].map(([target, instances]) => ({ target, instances })));
-      attempts++;
-      if (trial.stableSla && trial.monthlyUsd < result.monthlyUsd) {
-        changes.set(row.id, proposed.get(row.id));
-        result = trial;
-      } else rejected.add(row.id);
-    }
-    const reductions = [...changes].map(([target, instances]) => ({ target, instances }));
-    const cache = this.nodes.find(n => n.kind === "cache" && n.up);
-    const cacheOutage = reductions.length && cache ? {
-      target: cache.id, label: cache.label,
-      before: this.scalingProbe([], cache.id),
-      after: this.scalingProbe(reductions, cache.id),
-    } : null;
-    return { expectedVersion: this.version, changes: reductions, attempts, trialLimit: BUDGET_TRIAL_LIMIT,
-      result, savingsUsd: baseline.monthlyUsd - result.monthlyUsd, targetUsd,
-      withinBudget: result.monthlyUsd <= targetUsd, cacheOutage };
-  }
-
   savingsTrials() {
-    const plan = this.sizing();
     const baseline = this.scalingProbe();
-    const candidates = plan.services.filter(row => !plan.placement && row.kind !== "db" && row.instances > 2 && this.node(row.id).up)
-      .sort((a, b) => b.monthlyUsd / b.instances - a.monthlyUsd / a.instances);
     let vpsReduction = null;
-    if (plan.placement && this.pricing.vps.count > 1 && !this.failedHosts.length) {
+    if (this.pricing.vps.count > 1 && !this.failedHosts.length) {
       const vps = { ...this.pricing.vps, count: this.pricing.vps.count - 1 };
       const result = this.scalingProbe([], undefined, vps);
       vpsReduction = { vps, result, savingsUsd: baseline.monthlyUsd - result.monthlyUsd,
@@ -160,13 +128,8 @@ export class Sim {
     }
     return { version: this.version, targetRps: this.targetRps, simulatedSeconds: 20,
       slaTargets: { ...this.sla }, degradedNodes: this.nodes.filter(n => !this.isUp(n) || n.slow > 1).map(n => n.id), baseline, vpsReduction,
-      trials: candidates.slice(0, 3).map(row => {
-        const change = { pattern: "autoscale", target: row.id, value: row.instances - 1 };
-        const result = this.scalingProbe([{ target: row.id, instances: row.instances - 1 }]);
-        return { ...result, change, label: row.label, previousInstances: row.instances,
-          savingsUsd: baseline.monthlyUsd - result.monthlyUsd,
-          withinBudget: result.monthlyUsd <= this.pricing.budget };
-      }), combined: this.budgetPlan(baseline, candidates) };
+      trials: [], combined: { expectedVersion: this.version, changes: [], result: baseline, savingsUsd: 0,
+        targetUsd: this.pricing.budget, withinBudget: baseline.monthlyUsd <= this.pricing.budget } };
   }
 
   applyBudgetPlan({ expectedVersion, changes }) {
@@ -184,20 +147,21 @@ export class Sim {
       }
       seen.add(n.id);
     }
-    const baseline = this.scalingProbe();
-    const tested = this.scalingProbe(changes);
-    if (!baseline.stableSla || !tested.stableSla || tested.monthlyUsd >= baseline.monthlyUsd) {
-      return { ok: false, reason: "The fresh combined test did not demonstrate stable SLA and positive savings.", tested };
-    }
-    // All constraints are validated before updating any instance count.
-    for (const { target, instances } of changes) this.deploy({ pattern: "autoscale", target, value: instances });
-    return { ok: true, version: this.version, tested, baseline };
+    return { ok: false, reason: "Service reductions alone cannot reduce a fixed VPS bill. Test a smaller fleet instead." };
   }
 
   load(preset) {
     const p = preset === "custom" ? this.custom : PRESETS[preset];
     if (!p) {
       throw new Error(`Unknown preset ${preset}`);
+    }
+    if (this.preset && this.preset !== preset && preset !== "custom") {
+      this.pricing = { ...this.pricing, allocations: {}, assignments: {} };
+    } else if (preset === "custom") {
+      const retained = new Set(p.nodes.filter(n => this.node(n.id)?.kind === n.kind).map(n => n.id));
+      this.pricing = { ...this.pricing,
+        allocations: Object.fromEntries(Object.entries(this.pricing.allocations || {}).filter(([id]) => retained.has(id))),
+        assignments: Object.fromEntries(Object.entries(this.pricing.assignments || {}).filter(([key]) => retained.has(key.split(":")[0]))) };
     }
     this.preset = preset;
     this.failedHosts = [];

@@ -61,12 +61,10 @@ button:disabled{opacity:.4;cursor:not-allowed}
 .sizing legend{color:var(--mute);font-size:12px}
 .sizing-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,170px),1fr));gap:10px;margin:8px 0 12px}
 .sizing-fields input{width:100%;min-width:0}
-#vps-fields[hidden]{display:none}
 .placement-warning{color:var(--crit)}
 #vps-hosts td:nth-child(5){white-space:normal;min-width:180px;text-align:left;overflow-wrap:anywhere}
 #vps-hosts progress{display:block;width:100%;min-width:80px;height:7px;margin-top:6px;accent-color:var(--a1)}
 #vps-unplaced{overflow-wrap:anywhere}
-#sizing-profiles input{width:100px}
 .sizing fieldset .btns{margin-top:10px}
 .assistant h2{margin:0 0 6px}
 .assistant-note{color:var(--mute);font-size:13px}
@@ -158,3 +156,8 @@ main:has(.drafting){grid-template-columns:minmax(0,1fr)}
   .editor-instructions{align-items:flex-start;padding:8px 0}
   #twin-canvas.editing{height:380px}
 }
+.sizing fieldset{margin-top:14px}
+#sizing-services input,#vps-override-rows input[type=number]{width:84px}
+.copy-placement{display:flex;flex-wrap:wrap;gap:6px;min-width:130px;max-width:320px}
+.copy-placement label{display:flex;align-items:center;gap:3px;font-size:12px}
+#vps-hosts small{display:block;color:var(--mute);font-size:11px}

@@ -235,8 +235,10 @@ export class AssistantMount {
   static reviewDetails(action, args) {
     if (action === "configure_vps") {
       const { count, vcpu, ramGiB, storageGiB, reservePct, monthlyUsd } = args.vps;
+      const overrides = App.page.sim.pricing.hostOverrides || {};
+      const bill = Array.from({ length: count }, (_, i) => overrides[`vps-${i + 1}`]?.monthlyUsd ?? monthlyUsd).reduce((sum, price) => sum + price, 0);
       return { "VPS count": count, "Resources per VPS": `${vcpu} vCPU / ${ramGiB} GiB RAM / ${storageGiB} GiB storage`,
-        "Reserved for system and headroom": `${reservePct}%`, "Monthly fleet estimate": `$${(count * monthlyUsd).toFixed(2)}`,
+        "Reserved for system and headroom": `${reservePct}%`, "Monthly fleet estimate": `$${bill.toFixed(2)}`, "Individual VPS overrides": Object.keys(overrides).filter(id => Number(id.slice(4)) <= count).join(", ") || "None",
         "Re-test saving plan": args.requireSavings ? "Required" : "General deployment change" };
     }
     if (action === "replace_topology") {
