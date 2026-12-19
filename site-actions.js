@@ -3,11 +3,13 @@
 import { App } from "./script.js";
 
 import { topologySchema } from "./js/topology.js";
+import { VPS_FIELDS } from "./js/placement.js";
 
 class SiteActions {
   static registerActions(actions) {
     actions.register(SiteActions.inspect());
     actions.register(SiteActions.replaceTopology());
+    actions.register(SiteActions.configureVps());
     actions.register(SiteActions.readSla());
     actions.register(SiteActions.chaos());
     actions.register(SiteActions.deploy());
@@ -32,13 +34,13 @@ class SiteActions {
   static inspect() {
     return {
       name: "inspect_node_queue_depth",
-      description: "Read live node saturation, queues, arrival/capacity rps, errors, latency, scaling and resilience state, plus end-to-end metrics, offered load and bottleneck. Set includeArchitecture true for the full editable architecture. Set includeSizing true for per-service resources, illustrative pricing, budget and last architecture comparison. Set evaluateSavings true to test independent lower-cost options and a bounded combined budget plan on local copies at target load, with a cache outage comparison when applicable. Changes nothing.",
+      description: "Read live node saturation, queues, capacity, errors, latency, scaling and end-to-end metrics. Set includeArchitecture for the full graph and includeSizing for per-service resource demand, pricing, VPS allocations and budget. Set evaluateSavings to test lower-cost plans on local copies, including a one-fewer-VPS trial with outage comparison in VPS mode. Changes nothing.",
       effect: "read",
       inputSchema: {
         type: "object", additionalProperties: false,
         properties: { nodes: { type: "array", items: { type: "string" }, description: "Optional node ids to limit the queue metrics; omit for all nodes." }, includeArchitecture: { type: "boolean", description: "Include full architecture for construction or editing." },
           includeSizing: { type: "boolean", description: "Include resource estimates, pricing, budget and before/current comparison." },
-          evaluateSavings: { type: "boolean", description: "Run 20-second independent and cumulative scaling trials, including a tested budget plan and cache outage comparison when applicable. Includes sizing; no live mutation." } },
+          evaluateSavings: { type: "boolean", description: "Run 20-second isolated savings trials. Resource pricing tests scaling and cache outage; VPS pricing tests a smaller fleet and host outage. Includes sizing; no live mutation." } },
       },
       execute: (args) => {
         const s = App.page.getState();
@@ -56,6 +58,25 @@ class SiteActions {
     };
   }
 
+  static configureVps() {
+    return {
+      name: "configure_vps",
+      description: "Configure a local fixed-price fleet of identical virtual servers. Services share CPU, memory and storage reservations and replicas are spread where possible. Inspect first and pass the current version. Set requireSavings true to re-test and apply the exact qualified smaller fleet from evaluateSavings. Browser approval required.",
+      effect: "write",
+      inputSchema: {
+        type: "object", additionalProperties: false, required: ["expectedVersion", "vps"],
+        properties: {
+          expectedVersion: { type: "integer", minimum: 0 },
+          requireSavings: { type: "boolean", description: "Re-test the exact qualifying one-fewer-VPS cost-saving plan before applying." },
+          vps: { type: "object", additionalProperties: false, required: VPS_FIELDS.map(([key]) => key),
+            properties: Object.fromEntries(VPS_FIELDS.map(([key, description, minimum, maximum]) => [key,
+              { type: key === "count" || key === "vcpu" ? "integer" : "number", description, minimum, maximum }])) },
+        },
+      },
+      execute: args => App.page.configureVps(args),
+    };
+  }
+
   static readSla() {
     return {
       name: "read_sla_targets",
@@ -69,14 +90,14 @@ class SiteActions {
   static chaos() {
     return {
       name: "inject_chaos_spike",
-      description: "Simulate traffic_spike (omit rps for preset flash-sale peak), steady (baseline), kill_node, slow_node or restore_node (set target). Only call when the visitor requests a test. A successful result.after contains settled node and end-to-end metrics for diagnosis.",
+      description: "Simulate traffic_spike (omit rps for preset peak), steady, kill_node, slow_node, restore_node, kill_host or restore_host. Host chaos affects all allocated copies on a VPS. Only call when the visitor requests a test. A successful result.after contains settled node and end-to-end metrics.",
       effect: "write",
       inputSchema: {
         type: "object", additionalProperties: false, required: ["kind"],
         properties: {
-          kind: { type: "string", enum: ["traffic_spike", "steady", "kill_node", "slow_node", "restore_node"], description: "The chaos to inject." },
+          kind: { type: "string", enum: ["traffic_spike", "steady", "kill_node", "slow_node", "restore_node", "kill_host", "restore_host"], description: "The chaos to inject." },
           rps: { type: "integer", minimum: 100, maximum: 200000, description: "Requests per second for traffic_spike." },
-          target: { type: "string", description: "Node id for kill_node, slow_node or restore_node, from inspect_node_queue_depth." },
+          target: { type: "string", description: "Node id for node chaos or VPS id for host chaos, from inspect_node_queue_depth." },
         },
       },
       execute: (args) => App.page.injectChaos(args),

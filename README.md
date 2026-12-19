@@ -5,9 +5,10 @@ A browser-native microservice resilience simulator for the Open Agentic Web Chal
 ## Features
 
 - Interactive Canvas topology, traffic animation, queue depth, latency, error rate and estimated hourly cost.
-- E-commerce and telemetry-ingest templates, plus a manual topology editor and agent-assisted architecture construction.
+- Small web app, E-commerce and telemetry-ingest templates, plus a manual topology editor and agent-assisted architecture construction.
 - Configurable traffic and SLA targets.
 - Infrastructure sizing by service, editable resource heuristics and illustrative USD rates, hourly/monthly cost breakdown, budget checks, and before/current architecture comparisons.
+- A small single-VPS example and shared VPS fleet planning with fractional CPU reservations, RAM/disk fit checks, replica placement and whole-host outage tests.
 - Independent lower-cost scaling trials that preserve configured database replicas and at least two instances of each tested service, measuring the simulated SLA at the current target load.
 - A bounded budget optimizer that tests cumulative scaling reductions and compares cache-outage behavior before offering an explicitly approved application.
 - Traffic spikes, node failures, recovery, caching, circuit breakers, rate limits, replicas, autoscaling and retry backoff.
@@ -44,9 +45,10 @@ The architect can construct or revise a topology from a natural-language descrip
 | `inspect_node_queue_depth` | Read | Current metrics, optional architecture, sizing, budget, comparison and independent savings trials |
 | `replace_topology` | Write | Atomically replace the local architecture with a version-checked, validated graph |
 | `read_sla_targets` | Read | Targets, SLA status and tested peak |
-| `inject_chaos_spike` | Write | Change load or simulate a node failure |
+| `inject_chaos_spike` | Write | Change load or simulate a node or VPS failure/recovery |
 | `deploy_resilience_pattern` | Write | Apply a resilience change |
 | `apply_budget_plan` | Write | Re-test and apply a version-checked combined scaling plan with positive savings and stable SLA |
+| `configure_vps` | Write | Configure a version-checked, fixed-price VPS fleet and measure the resulting placement and SLA |
 | `rebalance_routing_weights` | Write | Shift database reads to replicas |
 | `lock_architecture_blueprint` | Irreversible | Freeze a qualified design and export it |
 
@@ -83,7 +85,7 @@ A topology supports one traffic source, up to 40 nodes and 120 connections, with
 
 The **Infrastructure sizing & cost** panel estimates provisioned vCPU, RAM (GiB), storage (GiB), outbound network capacity (Mbps) and monthly traffic (decimal GB) for every service. The external traffic source has no infrastructure charge. Its table shows monthly CPU, RAM, storage and network costs per service, plus hourly and monthly totals. The default monthly budget is USD 5,000; it is a planning target independent of blueprint SLA qualification.
 
-Both templates include illustrative technology choices, and custom topology services can choose a listed stack, a custom name, or Generic. Technology appears in the diagram, sizing table, agent inspection, Mermaid/YAML and sizing JSON exports. Earlier topology data without a technology field is accepted as Generic. The simulation and resource profiles use service type, configured RPS, instance count and resilience settings. Select the stack, then adjust capacity and sizing assumptions using benchmark data from the intended workload.
+The templates include illustrative technology choices, and custom topology services can choose a listed stack, a custom name, or Generic. Technology appears in the diagram, sizing table, agent inspection, Mermaid/YAML and sizing JSON exports. Earlier topology data without a technology field is accepted as Generic. The simulation and resource profiles use service type, configured RPS, instance count and resilience settings. Select the stack, then adjust capacity and sizing assumptions using benchmark data from the intended workload.
 
 Open **Pricing, budget & calculation assumptions** to edit the illustrative unit rates, monthly hours, average capacity utilization, outbound request size and budget. Expand **Per-service sizing profiles** to edit the RPS per vCPU, minimum CPU/storage and memory/storage ratios for each service type. Apply estimates or restore defaults. Inputs are local to the browser session and carry across topology changes and resets. Lock freezes the estimate inputs with the exported blueprint.
 
@@ -111,9 +113,21 @@ Select **Apply tested scaling plan** to re-test the entire proposal and apply th
 
 The architect agent can read sizing and budget via `includeSizing` and run independent and combined trials via `evaluateSavings` on the existing read action. Advice stays read-only; agent-proposed scaling changes still go through the runtime's approval. The locked Markdown blueprint includes machine-readable JSON for resources, per-resource costs, rates, profiles, assumptions and budget alongside its Mermaid and YAML.
 
+### Single VPS and shared hosting
+
+Select **Small web app (single VPS)** to start with a reverse proxy, web application and database sharing one virtual server. When entering from per-resource pricing, the example installs modest workload profiles and a 4 vCPU, 8 GiB RAM, 80 GiB disk VPS at an illustrative USD 20/month with a USD 30 monthly budget. Edit the **Deployment & VPS placement** inputs to model a fleet of 1–64 identical VPSs, select per-resource pricing, or change the resources, operating-system/headroom reserve and fixed price. The deployment settings and sizing profiles carry across resets. The larger templates represent higher-load workloads, which may require adjusted profiles and more resources. Reload the page to return to the initial E-commerce per-resource estimates.
+
+The scheduler reserves fractional CPU, RAM and persistent storage per whole service copy. It distributes copies of a service across distinct VPSs when possible and accounts for the reserve on each host. Copies that cannot fit all three resources are displayed as unplaced and contribute zero throughput. The host table shows allocations and resource headroom, while the service table shows estimated demand. The fixed monthly bill is `VPS count × price per VPS`, even with spare resources or a failed host. Service network estimates remain informational; included bandwidth and metered overages are provider-specific and excluded from the fixed bill.
+
+Press **Fail VPS** to simulate all copies on a host becoming unavailable together, then **Restore VPS** to recover. Other hosts retain their assignments during an outage. A database primary failure blocks database service even if read replicas survive, because automatic promotion is outside this model. Resource reservations use the editable demand profiles, without CPU overcommit, paging, IOPS modeling or automatic failover. Explicit changes to service counts, profiles or fleet settings recalculate placement. Unplaced copies prevent blueprint locking.
+
+At 650 simulated RPS, the small example consumes 1.75 vCPU, 4 GiB RAM and 48 GiB disk within the single VPS's usable 3.6 vCPU, 7.2 GiB RAM and 72 GiB disk. A deterministic test measured p99 123 ms with zero errors. With two VPSs, **Test lower-cost options** probes consolidation to one at the current load, including a separate VPS-1 outage before and after. Both fleets met the normal SLA in the test, and the monthly estimate fell from USD 40 to USD 20. The outage produced 67.18% errors on the two-VPS design and 100% on the one-VPS design, exposing its shared failure domain. Timing and assumptions can affect results.
+
+Select **Apply tested VPS reduction** to re-test the exact cheaper fleet and apply it when the current version, placement, stable SLA and positive savings qualify. The architect can inspect placement, test consolidation and propose `configure_vps` with `requireSavings: true` and an expected version for visitor approval. The chaos engineer can simulate `kill_host` and `restore_host` through the existing write action. All placement and failure testing happens in the browser. The exported sizing JSON includes each host's reservations, assignments, availability, unplaced copies and fixed bill.
+
 ### Reuse the planning model
 
-The Apache-2.0 licensed [sizing module](js/sizing.js) and [simulation module](js/sim.js) are pure JavaScript modules used by the browser UI and Node verification. Teams can import them into their own architecture labs or planning tools without a provider key or runtime service.
+The Apache-2.0 licensed [placement module](js/placement.js), [sizing module](js/sizing.js) and [simulation module](js/sim.js) are pure JavaScript modules used by the browser UI and Node verification. Teams can import them into their own architecture labs or planning tools without a provider key or runtime service.
 
 ```js
 import { Sim } from "./js/sim.js";
@@ -139,6 +153,8 @@ Example prompts:
 - Fix the bottleneck so we meet the SLA, then verify it.
 - Estimate the infrastructure cost, check my monthly budget, and recommend lower-cost scaling options that preserve the simulated SLA and resilience.
 - Apply the tested combined budget plan if it meets my budget and simulated SLA. Explain the cache outage trade-off.
+- With the small web app template, configure two 4-vCPU, 8-GiB RAM, 80-GiB VPSs for USD 20 each per month with a 10% reserve. Test whether one VPS fits at peak and explain the outage trade-off before proposing a change.
+- Simulate failure of VPS vps-1 and report the affected services and measured SLA.
 - Kill Redis at peak traffic and adapt the design (after adding Redis).
 - Lock the architecture blueprint.
 - Consult an external agent network for an independent review.
@@ -161,6 +177,8 @@ The local check needs a CORS-enabled static server and Chrome/Chromium. A script
 After sizing and technology selection were implemented, the official local scripted checker passed again, along with browser tests for editable sizing profiles, budget, comparison, read-only savings trials, technology selections, lock/export and existing peer/consent behavior. Two real Gemini 3.1 Flash Lite model calls returned a read-only cost recommendation grounded in the independent trials. Another live run constructed the requested NGINX, NestJS, Memcached, PostgreSQL, RabbitMQ and Celery stack in two verified calls and one approved graph replacement. At baseline 1,000 rps it measured 158 ms p99 and 0% errors; its configured peak of 4,000 rps was not stress-tested.
 
 The combined budget optimizer passed the browser sizing regression, including an agent-declined write, manual application, live measurements, cache-outage comparison and locked export. A separate real Gemini 3.1 Flash Lite run used seven verified model calls, delegated the budget change to the resilience advisor and applied the plan with one approved write. The resulting simulated peak was 24,000 RPS, p99 475 ms, 0% errors and an illustrative monthly estimate of USD 4,954.23. The local official scripted checker passed (25 PASS, one loopback HTTP warning, two informational findings).
+
+The shared VPS feature passed deterministic Node and scripted Chromium checks for resource fit, fractional CPU, unplaced copies, fixed cost, replica spreading, host failure and recovery, isolated consolidation trials, qualified application, version checks, agent approval and cancellation, mobile layout and locked export. A genuine Gemini 3.1 Flash Lite browser run applied the tested two-to-one VPS reduction after one approval (three verified real model calls), reaching USD 20/month, p99 123 ms, 0% errors and 650 RPS survived. The next turn delegated a whole-host outage to the chaos engineer (five verified real calls, one approval), resulting in 6000 ms p99 and 100% errors. Those values are local simulation measurements.
 
 Agent instructions reuse settled measurements from action receipts to reduce redundant model requests. After a provider rate-limit error, check the simulator's current state before continuing and allow the provider quota to recover. Completed local changes are visible in the topology and activity log.
 

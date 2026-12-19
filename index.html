@@ -143,6 +143,26 @@
   </div>
   <p id="sizing-resources"></p>
   <p id="sizing-breakdown" class="sizing-note"></p>
+  <section class="sizing-tradeoff" aria-labelledby="placement-heading">
+    <h3 id="placement-heading">Deployment &amp; VPS placement</h3>
+    <p class="sizing-note">Share a single VPS or spread service copies across a fleet. Try the Small web app template for a single-host starting point.</p>
+    <form id="vps-form">
+      <fieldset>
+        <label>Deployment model <select name="mode"><option value="resources">Per-resource pricing</option><option value="vps">Shared VPS fleet</option></select></label>
+        <div class="sizing-fields" id="vps-fields"></div>
+        <div class="btns"><button type="submit">Apply deployment</button></div>
+      </fieldset>
+    </form>
+    <p id="vps-feedback" class="sizing-note" role="status"></p>
+    <div id="vps-placement" hidden>
+      <p id="vps-summary" role="status"></p>
+      <div class="sizing-scroll" tabindex="0" aria-label="Virtual server allocations">
+        <table class="sizing-table"><thead><tr><th>VPS</th><th>vCPU used / usable</th><th>RAM GiB used / usable</th><th>Disk GiB used / usable</th><th>Allocated service copies</th><th>Chaos test</th></tr></thead><tbody id="vps-hosts"></tbody></table>
+      </div>
+      <p id="vps-unplaced" class="sizing-note"></p>
+      <p class="sizing-note">Whole service copies must fit all reservations. Host failure makes its copies unavailable without repacking. Database read replicas cannot promote automatically. The fleet bill includes unused and offline hosts.</p>
+    </div>
+  </section>
   <details open>
     <summary>Service resource and cost breakdown</summary>
     <div class="sizing-scroll" tabindex="0" aria-label="Service estimates, scroll horizontally for all columns">
@@ -174,14 +194,14 @@
   </details>
   <details id="sizing-comparison" open hidden>
     <summary>Architecture comparison</summary>
-    <p class="sizing-note">Before the last architecture change versus current live measurements. Both costs use current pricing. Check the offered load and SLA targets when comparing.</p>
+    <p class="sizing-note">Before the last change versus current live measurements. Deployment changes retain their own prior estimate; other comparisons use current pricing. Check offered load and SLA targets.</p>
     <div class="sizing-scroll">
       <table class="sizing-table"><thead><tr><th>Metric</th><th>Before</th><th>Current</th></tr></thead><tbody></tbody></table>
     </div>
   </details>
   <div class="sizing-tradeoff">
-    <h3>Explore lower-cost scaling</h3>
-    <p class="sizing-note">Test up to three independent reductions and search for a combined budget plan at the current target load. Keep at least two instances in reduced services and preserve database replicas. A separate cache outage trial compares failure behavior when available.</p>
+    <h3 id="sizing-tradeoff-heading">Explore lower-cost scaling</h3>
+    <p id="sizing-tradeoff-note" class="sizing-note">Test up to three independent reductions and search for a combined budget plan at the current target load. Keep at least two instances in reduced services and preserve database replicas. A separate cache outage trial compares failure behavior when available.</p>
     <button id="sizing-test" type="button">Test lower-cost options</button>
     <div id="sizing-trials" hidden>
       <p class="sizing-note"></p>
@@ -198,6 +218,8 @@
           <button id="budget-plan-apply" type="button">Apply tested scaling plan</button>
         </div>
       </div>
+      <p id="vps-reduction" class="sizing-note" hidden></p>
+      <button id="vps-reduction-apply" type="button" hidden>Apply tested VPS reduction</button>
     </div>
     <p id="budget-plan-feedback" role="status" hidden></p>
   </div>

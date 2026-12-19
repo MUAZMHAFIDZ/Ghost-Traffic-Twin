@@ -26,6 +26,12 @@ export class AssistantMount {
    * leave this empty.
    */
   static DIALOGS = {
+    "configure_vps": {
+      title: "Change the VPS deployment?",
+      sentence: "The twin will place service copies within the proposed local fleet's resource reservations and measure the resulting SLA.",
+      confirm: "Apply VPS configuration",
+      decline: "Keep current deployment",
+    },
     "replace_topology": {
       title: "Replace this topology?",
       sentence: "The proposed architecture will replace the running simulation and reset its test history and resilience settings. SLA targets are retained.",
@@ -227,6 +233,12 @@ export class AssistantMount {
    * :return: Details by label, {refusal: reason}, or {} when the action has none.
    */
   static reviewDetails(action, args) {
+    if (action === "configure_vps") {
+      const { count, vcpu, ramGiB, storageGiB, reservePct, monthlyUsd } = args.vps;
+      return { "VPS count": count, "Resources per VPS": `${vcpu} vCPU / ${ramGiB} GiB RAM / ${storageGiB} GiB storage`,
+        "Reserved for system and headroom": `${reservePct}%`, "Monthly fleet estimate": `$${(count * monthlyUsd).toFixed(2)}`,
+        "Re-test saving plan": args.requireSavings ? "Required" : "General deployment change" };
+    }
     if (action === "replace_topology") {
       const p = args.topology;
       return {

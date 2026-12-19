@@ -1,3 +1,5 @@
+import { planPlacement, validateVps } from "./placement.js";
+
 // Illustrative capacity planning model. All rates are editable USD assumptions.
 export const DEFAULT_PRICING = Object.freeze({
   cpuHour: 0.035, ramGiBHour: 0.005, storageGiBMonth: 0.10,
@@ -17,6 +19,15 @@ export const PROFILES = {
   queue: [10000, 2, 4, 50, 10],
 };
 
+// A deliberately modest example workload. Users should replace these estimates
+// with their application's measured CPU, memory and persistent storage requirements.
+export const SMALL_APP_PROFILES = {
+  ...PROFILES,
+  gateway: [4000, 0.25, 2, 5, 2],
+  backend: [2000, 0.5, 3, 8, 2],
+  db: [1000, 1, 2, 35, 20],
+};
+
 export const PRICING_FIELDS = [
   ["cpuHour", "USD / vCPU-hour", 0, 100, 0.001],
   ["ramGiBHour", "USD / GiB RAM-hour", 0, 100, 0.001],
@@ -28,7 +39,7 @@ export const PRICING_FIELDS = [
   ["budget", "Monthly budget (USD)", 0, 1e12, 1],
 ];
 
-export const PROFILE_BOUNDS = [[1, 200000], [1, 256], [0.25, 128], [0, 1000000], [0, 10000]];
+export const PROFILE_BOUNDS = [[1, 200000], [0.1, 256], [0.25, 128], [0, 1000000], [0, 10000]];
 
 export const ASSUMPTIONS = [
   "Illustrative USD rates and engineering heuristics; no cloud provider quote or hardware benchmark.",
@@ -43,22 +54,22 @@ export const ASSUMPTIONS = [
 ];
 
 export function validatePricing(pricing) {
-  return PRICING_FIELDS.every(([key, , min, max]) =>
+  return (pricing.vps == null || validateVps(pricing.vps)) && PRICING_FIELDS.every(([key, , min, max]) =>
     Number.isFinite(pricing[key]) && pricing[key] >= min && pricing[key] <= max)
     && Object.keys(PROFILES).every(kind => {
       const profile = (pricing.profiles || PROFILES)[kind];
       return Array.isArray(profile) && profile.length === PROFILE_BOUNDS.length
         && PROFILE_BOUNDS.every(([min, max], i) => Number.isFinite(profile[i]) && profile[i] >= min
-          && profile[i] <= max) && Number.isInteger(profile[1]);
+          && profile[i] <= max);
     });
 }
 
-export function estimateSizing(nodes, pricing) {
+export function estimateSizing(nodes, pricing, failedHosts = []) {
   const { profiles = PROFILES, ...rates } = pricing;
   const services = nodes.filter(n => n.kind !== "source").map(n => {
     const [rpsPerCpu, minCpu, ramRatio, minStorage, storageRatio] = profiles[n.kind];
     const copies = n.inst + (n.replicas || 0);
-    const perCpu = Math.max(minCpu, Math.ceil(n.cap / rpsPerCpu));
+    const perCpu = Math.max(minCpu, pricing.vps ? n.cap / rpsPerCpu : Math.ceil(n.cap / rpsPerCpu));
     const vcpu = perCpu * copies;
     const ramGiB = vcpu * ramRatio;
     const storageGiB = Math.max(minStorage, perCpu * storageRatio) * copies;
@@ -79,8 +90,24 @@ export function estimateSizing(nodes, pricing) {
     .map(key => [key, services.reduce((sum, row) => sum + row[key], 0)]));
   totals.costs = Object.fromEntries(["cpu", "ram", "storage", "network"]
     .map(key => [key, services.reduce((sum, row) => sum + row.costs[key], 0)]));
+  const placement = pricing.vps ? planPlacement(services, pricing.vps, failedHosts) : null;
+  let assumptions = ASSUMPTIONS;
+  if (placement) {
+    // The VPS bill includes bundled resources; demand is still reported per service.
+    for (const row of services) {
+      row.costs = { cpu: 0, ram: 0, storage: 0, network: 0 };
+      row.monthlyUsd = row.hourlyUsd = 0;
+    }
+    totals.costs = { cpu: 0, ram: 0, storage: 0, network: 0, hosting: placement.monthlyUsd };
+    totals.monthlyUsd = placement.monthlyUsd;
+    totals.hourlyUsd = placement.monthlyUsd / pricing.hours;
+    assumptions = [...ASSUMPTIONS.filter(text => !text.startsWith("Monthly cost =") && !text.startsWith("Per-instance vCPU =")),
+      "VPS per-copy vCPU = max(minimum, capacity RPS / RPS per vCPU), allowing fractional CPU reservations. RAM = vCPU × profile ratio; storage = max(profile minimum, vCPU × storage ratio).",
+      "VPS mode charges the fixed monthly fleet price, including offline and idle hosts. Per-service resources are reservation demand. Service costs are bundled; network demand is informational and bandwidth overages are excluded.",
+      "Each identical VPS reserves the configured percentage of CPU, RAM and storage. Whole copies must fit within all three remaining resources. Deterministic placement spreads replicas when possible; unplaced copies contribute no capacity. No CPU overcommit, paging, storage IOPS, dynamic rescheduling or automatic database promotion is modeled."];
+  }
   return { pricing: rates, profileColumns: ["rpsPerVcpu", "minimumVcpu", "ramGiBPerVcpu", "minimumStorageGiB", "storageGiBPerVcpu"],
-    profiles, assumptions: ASSUMPTIONS, services, totals,
+    profiles, assumptions, services, totals, placement,
     budget: { targetUsd: pricing.budget, withinBudget: totals.monthlyUsd <= pricing.budget,
       remainingUsd: pricing.budget - totals.monthlyUsd } };
 }

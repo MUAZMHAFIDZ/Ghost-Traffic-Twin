@@ -2,8 +2,9 @@
 // which both the page's buttons and the agents' website_* actions call.
 import { Sim, PRESETS } from "./js/sim.js";
 import { TopologyEditor } from "./js/topology-editor.js";
-import { estimateSizing } from "./js/sizing.js";
+import { estimateSizing, SMALL_APP_PROFILES } from "./js/sizing.js";
 import { SizingPanel } from "./js/sizing-panel.js";
+import { DEFAULT_VPS } from "./js/placement.js";
 
 const COLORS = { ok: "#22d3ee", warn: "#fbbf24", crit: "#fb7185", down: "#64748b", ink: "#e6edf7", mute: "#9cacc5", panel: "#0d1020" };
 
@@ -68,7 +69,8 @@ class Page {
     if (!baseline) return null;
     if (baseline.pricing !== this.sim.pricing) {
       baseline.pricing = this.sim.pricing;
-      baseline.totals = estimateSizing(baseline.nodes, baseline.pricing).totals;
+      const pricing = baseline.previousDeploymentPricing || baseline.pricing;
+      baseline.totals = estimateSizing(baseline.nodes, pricing).totals;
     }
     return { label: baseline.label, before: { totals: baseline.totals, metrics: { ...baseline.metrics, costPerHourUsd: baseline.totals.hourlyUsd } },
       after: { totals: this.sim.sizing().totals, metrics: this.metricsAfter() } };
@@ -82,6 +84,21 @@ class Page {
     await this.settle(args.kind === "traffic_spike" ? 8 : 5);
     this.render();
     return { ...r, after: this.getState() };
+  }
+
+  async configureVps(args) {
+    if (this.editor?.draft || this.autoFixRunning) return { ok: false, reason: "Finish the draft or Auto-fix first." };
+    const before = this.sizingSnapshot("Before deployment change");
+    before.previousDeploymentPricing = this.sim.pricing;
+    const result = args.vps === null && args.expectedVersion === this.sim.version
+      ? { ok: this.sim.setPricing({ ...this.sim.pricing, vps: null }), version: this.sim.version }
+      : this.sim.configureVps(args);
+    if (!result.ok) return result;
+    this.sizingBefore = before;
+    this.syncDom();
+    await this.settle(14);
+    this.render();
+    return { ...result, after: this.getState(), sizing: this.sim.sizing(), interrupted: this.sim.version !== result.version };
   }
 
   async deploy(args) {
@@ -180,6 +197,10 @@ class Page {
   loadPreset(id) {
     this.sizingBefore = this.sizingSnapshot("Before template / reset");
     this.editor?.close();
+    if (id === "small" && this.sim.preset !== id && !this.sim.pricing.vps) {
+      this.sizingBefore.previousDeploymentPricing = this.sim.pricing;
+      this.sim.pricing = { ...this.sim.pricing, budget: 30, profiles: SMALL_APP_PROFILES, vps: DEFAULT_VPS };
+    }
     this.sim.load(id);
     this.clearVisualState();
     this.syncDom();
@@ -235,7 +256,7 @@ class Page {
     const result = document.querySelector("#twin-comparison");
     result.hidden = false;
     result.textContent = "Running the deterministic resilience playbook…";
-    const steps = s.preset === "custom" ? [
+    const steps = s.pricing.vps ? [{ pattern: "retry_backoff" }] : ["custom", "small"].includes(s.preset) ? [
       { pattern: "retry_backoff" },
       ...s.nodes.filter(n => n.kind !== "source" && n.kind !== "db" && n.up).map(n => ({ pattern: "autoscale", target: n.id, value: n.max })),
       ...s.nodes.filter(n => n.kind === "db" && n.up && n.replicas < 3).map(n => ({ pattern: "read_replica", target: n.id, value: 3 })),
@@ -255,6 +276,22 @@ class Page {
         version = s.version;
         this.syncDom();
         await this.settle(2);
+      }
+      // On a fixed VPS fleet, only increase a service if the new reservations fit
+      // and the isolated trial improves the measured SLA. No unbounded scale-out.
+      if (s.pricing.vps) {
+        for (let attempt = 0; attempt < 4 && !s.slaOk(); attempt++) {
+          if (s.version !== version || s.locked || this.editor?.draft) break;
+          const baseline = s.scalingProbe();
+          const candidate = s.nodes.filter(n => n.kind !== "source" && n.kind !== "db" && s.isUp(n) && n.inst < n.max)
+            .sort((a, b) => b.util - a.util)[0];
+          if (!candidate) break;
+          const trial = s.scalingProbe([{ target: candidate.id, instances: candidate.inst + 1 }]);
+          if (!trial.allPlaced || !(trial.stableSla || trial.errorPct < baseline.errorPct || trial.errorPct === baseline.errorPct && trial.p99Ms < baseline.p99Ms)) break;
+          s.deploy({ pattern: "autoscale", target: candidate.id, value: candidate.inst + 1 });
+          version = s.version;
+          await this.settle(14);
+        }
       }
       await this.settle(14);
       if (s.version !== version || this.editor?.draft) { result.textContent = "Auto-fix stopped because the topology changed."; return; }
@@ -449,7 +486,8 @@ class Page {
           g.fillText(n.technology, x, y - 1, w - 12);
           g.font = "10px ui-monospace, monospace";
         }
-        const tag = !n.up ? "DOWN" : `${n.inst}x · ρ ${Math.round(Math.min(n.util, 9.99) * 100)}% · ${Math.round(n.p99)}ms`;
+        const copies = this.sim.pricing.vps ? `${this.sim.availableCopies(n).instances}/${n.inst}` : n.inst;
+        const tag = !this.sim.isUp(n) ? "DOWN" : `${copies}x · ρ ${Math.round(Math.min(n.util, 9.99) * 100)}% · ${Math.round(n.p99)}ms`;
         g.fillText(tag, x, y + (showTechnology ? 11 : 6), w - 12);
         const barY = y + (showTechnology ? 18 : 15);
         g.fillStyle = "rgba(255,255,255,.08)"; g.fillRect(x - w / 2 + 12, barY, w - 24, 4);

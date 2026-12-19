@@ -1,10 +1,20 @@
 import { validateTopology } from "./topology.js";
-import { DEFAULT_PRICING, estimateSizing, validatePricing } from "./sizing.js";
+import { DEFAULT_PRICING, SMALL_APP_PROFILES, estimateSizing, validatePricing } from "./sizing.js";
+import { DEFAULT_VPS, VPS_FIELDS, validateVps } from "./placement.js";
 
 // Ghost-Traffic-Twin: deterministic fluid queueing simulation of a microservice topology.
 // Pure logic, no DOM, so Node tests and the page share one set of rules.
 
 export const PRESETS = {
+  small: {
+    name: "Small web app (single VPS)", baseRps: 200, flashRps: 650,
+    nodes: [
+      { id: "users", label: "Users", kind: "source", x: 0.05, y: 0.5 },
+      { id: "gateway", label: "Reverse proxy", kind: "gateway", technology: "NGINX", cap: 1000, inst: 1, base: 3, max: 4, x: 0.28, y: 0.5 },
+      { id: "app", label: "Web app", kind: "backend", technology: "Node.js / Express", cap: 1000, inst: 1, base: 10, max: 4, x: 0.53, y: 0.5 },
+      { id: "db", label: "Database", kind: "db", technology: "PostgreSQL", cap: 800, inst: 1, base: 6, max: 1, x: 0.83, y: 0.5 },
+    ], edges: [["users", "gateway", 1], ["gateway", "app", 1], ["app", "db", 0.5]],
+  },
   ecommerce: {
     name: "E-commerce (flash sale)",
     baseRps: 2500,
@@ -50,13 +60,13 @@ const BUDGET_TRIAL_LIMIT = 12;
 
 export class Sim {
   constructor(preset = "ecommerce") {
-    this.pricing = DEFAULT_PRICING;
+    this.pricing = preset === "small" ? { ...DEFAULT_PRICING, budget: 30, profiles: SMALL_APP_PROFILES, vps: DEFAULT_VPS } : DEFAULT_PRICING;
     this.load(preset);
   }
 
   sizing() {
     if (this.sizingVersion !== this.version || this.sizingPricing !== this.pricing) {
-      this.sizingCache = estimateSizing(this.nodes, this.pricing);
+      this.sizingCache = estimateSizing(this.nodes, this.pricing, this.failedHosts);
       this.sizingVersion = this.version;
       this.sizingPricing = this.pricing;
     }
@@ -65,21 +75,43 @@ export class Sim {
 
   setPricing(pricing) {
     if (this.locked || !validatePricing(pricing)) return false;
+    const capacityChanged = JSON.stringify(this.pricing.vps ?? null) !== JSON.stringify(pricing.vps ?? null)
+      || !!pricing.vps && JSON.stringify(this.pricing.profiles ?? null) !== JSON.stringify(pricing.profiles ?? null);
     this.pricing = structuredClone(pricing);
-    this.version++;
+    this.failedHosts = this.failedHosts.filter(id => pricing.vps && Number(id.slice(4)) <= pricing.vps.count);
+    if (capacityChanged) this.bump();
+    else this.version++;
     this.kpi.cost = this.sizing().totals.hourlyUsd;
     return true;
   }
 
+  configureVps({ expectedVersion, vps, requireSavings = false }) {
+    if (this.locked || expectedVersion !== this.version || !validateVps(vps)) {
+      return { ok: false, reason: "The VPS configuration is invalid, stale, or the blueprint is locked." };
+    }
+    if (requireSavings) {
+      const trial = this.savingsTrials().vpsReduction;
+      if (!trial?.qualifies || !VPS_FIELDS.every(([key]) => trial.vps[key] === vps[key])) {
+        return { ok: false, reason: "The fresh VPS reduction trial did not qualify for these specifications." };
+      }
+    }
+    this.setPricing({ ...this.pricing, vps });
+    this.log(`VPS placement: ${vps.count} host(s), ${vps.vcpu} vCPU / ${vps.ramGiB} GiB RAM each`);
+    return { ok: true, version: this.version };
+  }
+
   // Each probe starts from the same live state and runs at the configured target load.
-  scalingProbe(changes = [], failedCacheId) {
+  scalingProbe(changes = [], failedCacheId, vps, failedHostId) {
     const trial = Object.assign(Object.create(Sim.prototype), structuredClone(this));
     trial.locked = false;
     for (const { target, instances } of changes) trial.deploy({ pattern: "autoscale", target, value: instances });
+    if (vps) trial.setPricing({ ...trial.pricing, vps });
     if (failedCacheId) trial.chaos({ kind: "kill_node", target: failedCacheId });
+    if (failedHostId) trial.chaos({ kind: "kill_host", target: failedHostId });
     trial.warm(20);
     return { p99Ms: trial.kpi.p99, errorPct: trial.kpi.err, slaMet: trial.slaOk(),
-      stableSla: trial.stableOkStreak >= 3, monthlyUsd: trial.sizing().totals.monthlyUsd };
+      stableSla: trial.stableOkStreak >= 3, monthlyUsd: trial.sizing().totals.monthlyUsd,
+      allPlaced: trial.sizing().placement?.allPlaced ?? true };
   }
 
   // Search bounded, cumulative reductions in descending per-instance cost.
@@ -115,10 +147,19 @@ export class Sim {
   savingsTrials() {
     const plan = this.sizing();
     const baseline = this.scalingProbe();
-    const candidates = plan.services.filter(row => row.kind !== "db" && row.instances > 2 && this.node(row.id).up)
+    const candidates = plan.services.filter(row => !plan.placement && row.kind !== "db" && row.instances > 2 && this.node(row.id).up)
       .sort((a, b) => b.monthlyUsd / b.instances - a.monthlyUsd / a.instances);
+    let vpsReduction = null;
+    if (plan.placement && this.pricing.vps.count > 1 && !this.failedHosts.length) {
+      const vps = { ...this.pricing.vps, count: this.pricing.vps.count - 1 };
+      const result = this.scalingProbe([], undefined, vps);
+      vpsReduction = { vps, result, savingsUsd: baseline.monthlyUsd - result.monthlyUsd,
+        qualifies: baseline.stableSla && baseline.allPlaced && result.stableSla && result.allPlaced && result.monthlyUsd < baseline.monthlyUsd,
+        outageBefore: this.scalingProbe([], undefined, undefined, "vps-1"),
+        outageAfter: this.scalingProbe([], undefined, vps, "vps-1") };
+    }
     return { version: this.version, targetRps: this.targetRps, simulatedSeconds: 20,
-      slaTargets: { ...this.sla }, degradedNodes: this.nodes.filter(n => !n.up || n.slow > 1).map(n => n.id), baseline,
+      slaTargets: { ...this.sla }, degradedNodes: this.nodes.filter(n => !this.isUp(n) || n.slow > 1).map(n => n.id), baseline, vpsReduction,
       trials: candidates.slice(0, 3).map(row => {
         const change = { pattern: "autoscale", target: row.id, value: row.instances - 1 };
         const result = this.scalingProbe([{ target: row.id, instances: row.instances - 1 }]);
@@ -159,6 +200,7 @@ export class Sim {
       throw new Error(`Unknown preset ${preset}`);
     }
     this.preset = preset;
+    this.failedHosts = [];
     this.presetName = p.name;
     this.baseRps = p.baseRps;
     this.flashRps = p.flashRps;
@@ -231,19 +273,28 @@ export class Sim {
   }
 
   // ---- capacity ------------------------------------------------------------------
+  availableCopies(n) {
+    return (this.pricing.vps && this.sizing().placement.availability[n.id]) || { instances: n.inst, readReplicas: n.replicas };
+  }
+
+  isUp(n) {
+    return n.up && (n.kind === "source" || this.availableCopies(n).instances > 0);
+  }
+
   capacity(n) {
-    if (!n.up) {
+    if (!this.isUp(n)) {
       return 0;
     }
-    let cap = (n.cap * n.inst) / n.slow;
-    if (n.kind === "db" && n.replicas > 0) {
-      cap *= 1 + n.replicas * 0.9 * Math.min(1, this.replicaPct / 70);
+    const { instances, readReplicas } = this.availableCopies(n);
+    let cap = (n.cap * instances) / n.slow;
+    if (n.kind === "db" && readReplicas > 0) {
+      cap *= 1 + readReplicas * 0.9 * Math.min(1, this.replicaPct / 70);
     }
     return cap;
   }
 
   effHit(n) {
-    return n.kind === "cache" && n.up ? n.hit : 0;
+    return n.kind === "cache" && this.isUp(n) ? n.hit : 0;
   }
 
   edgeWeight(e) {
@@ -290,11 +341,11 @@ export class Sim {
           n.shed = lam - n.limit;
           admitted = n.limit;
         }
-        if (n.kind === "cache" && !n.up) {
+        if (n.kind === "cache" && !this.isUp(n)) {
           // Fail-open: every request falls through to the database.
           n.served = admitted; n.q = 0; n.own = 0; n.util = 0;
           n.lat = 40; n.p99 = 120;
-        } else if (!n.up) {
+        } else if (!this.isUp(n)) {
           n.served = 0; n.q = 0; n.dropped = admitted; n.own = lam > 0 ? 1 : 0; n.util = lam > 0 ? 9 : 0;
           n.lat = 3000; n.p99 = 3000;
         } else {
@@ -407,7 +458,7 @@ export class Sim {
   }
 
   status(n) {
-    if (!n.up) {
+    if (!this.isUp(n)) {
       return "down";
     }
     if (n.kind === "source") {
@@ -425,7 +476,8 @@ export class Sim {
   // ---- agent-facing views -------------------------------------------------------
   readQueueDepth(only) {
     const nodes = this.nodes.filter((n) => n.kind !== "source" && (!only || only.includes(n.id))).map((n) => ({
-      id: n.id, label: n.label, kind: n.kind, technology: n.technology, status: this.status(n), up: n.up,
+      id: n.id, label: n.label, kind: n.kind, technology: n.technology, status: this.status(n), up: this.isUp(n),
+      ...(this.pricing.vps ? { availableCopies: this.availableCopies(n) } : {}),
       instances: n.inst, maxInstances: n.max, utilizationPct: Math.round(n.util * 100),
       queueDepth: Math.round(n.q), arrivalRps: Math.round(n.lam), capacityRps: Math.round(this.capacity(n)),
       errorPct: +(n.own * 100).toFixed(1), p99Ms: Math.round(n.p99),
@@ -437,6 +489,7 @@ export class Sim {
       topology: this.presetName, simTimeSec: +this.t.toFixed(1), scenario: this.scenario, offeredRps: Math.round(this.rps),
       endToEnd: { p99Ms: this.kpi.p99, errorPct: this.kpi.err, goodRps: this.kpi.good, slaMet: this.slaOk() },
       bottleneck: nodes[0] ? nodes[0].id : null, nodes, version: this.version,
+      ...(this.pricing.vps ? { hosts: this.sizing().placement.hosts.map(({ id, up }) => ({ id, up })), unplacedCopies: this.sizing().placement.unplaced.length } : {}),
       edges: this.edges.map((e) => `${e.from}->${e.to}`),
     };
   }
@@ -466,6 +519,11 @@ export class Sim {
       this.targetRps = this.baseRps;
       this.scenario = "steady";
       this.log("Traffic back to baseline");
+    } else if (kind === "kill_host" || kind === "restore_host") {
+      if (!this.sizing().placement?.hosts.some(host => host.id === target)) return { ok: false, reason: "Unknown VPS id. Inspect the placement first." };
+      this.failedHosts = this.failedHosts.filter(id => id !== target);
+      if (kind === "kill_host") this.failedHosts.push(target);
+      this.log(`${target} ${kind === "kill_host" ? "failed (all allocated copies offline)" : "restored"}`, kind === "kill_host" ? "crit" : "ok");
     } else {
       const n = target && this.node(target);
       if (!n || n.kind === "source") {
@@ -508,7 +566,7 @@ export class Sim {
         if (!existing.up) { existing.up = true; existing.slow = 1; this.log(`${existing.label} restarted`); this.bump(); return { ok: true, note: "Cache node revived.", version: this.version }; }
         return { ok: false, reason: "A cache already exists; select a database to insert another." };
       }
-      const into = this.preset !== "custom" && !target
+      const into = ["ecommerce", "ingest"].includes(this.preset) && !target
         ? this.edges.find(e => e.to === "db" && e.from === "catalog")
         : this.edges.find(e => this.node(e.to).kind === "db" && (!target || e.to === target) && this.node(e.from).kind !== "cache");
       if (!into || this.nodes.length >= 40 || this.edges.length >= 120) return { ok: false, reason: "No eligible database path or topology size limit reached." };
@@ -596,6 +654,7 @@ export class Sim {
   // ---- lock ----------------------------------------------------------------------
   checkLock() {
     if (this.locked) { return { ok: false, reason: "The blueprint is already locked." }; }
+    if (this.sizing().placement?.allPlaced === false) return { ok: false, reason: "Some service copies cannot fit on the VPS fleet. Resolve placement before locking." };
     if (!this.slaOk()) {
       return { ok: false, reason: `The SLA is not met right now (p99 ${this.kpi.p99} ms vs ${this.sla.p99Ms} ms, errors ${this.kpi.err}% vs ${this.sla.errorBudgetPct}%). Fix the bottleneck first.` };
     }
