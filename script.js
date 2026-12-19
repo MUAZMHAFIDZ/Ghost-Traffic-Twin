@@ -188,7 +188,12 @@ class Page {
     this.spawnAcc = {};
     this.sp = [];
     this.blueprintText = "";
-    if (this.dom) document.querySelector("#twin-comparison").hidden = true;
+    this.latestUiAction = null;
+    this.uiActionPending = false;
+    if (this.dom) {
+      document.querySelector("#twin-comparison").hidden = true;
+      document.querySelector("#action-feedback").hidden = true;
+    }
   }
 
   loadPreset(id) {
@@ -201,32 +206,62 @@ class Page {
   }
 
   // ---------- UI ----------
+  async runUiAction(action, successMessage) {
+    const feedback = document.querySelector("#action-feedback");
+    const request = Symbol();
+    this.latestUiAction = request;
+    this.uiActionPending = true;
+    feedback.hidden = false;
+    document.querySelector("#b-lock").disabled = true;
+    feedback.textContent = "Running local simulation...";
+    feedback.classList.remove("error");
+    try {
+      const result = await action();
+      if (this.latestUiAction !== request) return;
+      feedback.textContent = result.ok ? successMessage : result.reason;
+      feedback.classList.toggle("error", !result.ok);
+    } catch (error) {
+      if (this.latestUiAction !== request) return;
+      feedback.textContent = "Action could not complete: " + error.message;
+      feedback.classList.add("error");
+    } finally {
+      if (this.latestUiAction === request) this.uiActionPending = false;
+    }
+  }
+
   mount() {
     const $ = (s) => document.querySelector(s);
     this.dom = { canvas: $("#twin-canvas"), spark: $("#twin-spark"), log: $("#twin-log"), kpis: $("#twin-kpis"), preset: $("#twin-preset") };
     this.ctx = this.dom.canvas.getContext("2d");
     this.sctx = this.dom.spark.getContext("2d");
     const on = (sel, fn) => $(sel).addEventListener("click", fn);
-    on("#b-flash", () => this.injectChaos({ kind: "traffic_spike" }));
-    on("#b-ddos", () => this.injectChaos({ kind: "traffic_spike", rps: Math.min(200000, this.sim.flashRps * 2) }));
-    on("#b-steady", () => this.injectChaos({ kind: "steady" }));
+    on("#b-flash", () => this.runUiAction(() => this.injectChaos({ kind: "traffic_spike" }), "Peak traffic test applied."));
+    on("#b-ddos", () => this.runUiAction(() => this.injectChaos({ kind: "traffic_spike", rps: Math.min(200000, this.sim.flashRps * 2) }), "Double-peak test applied."));
+    on("#b-steady", () => this.runUiAction(() => this.injectChaos({ kind: "steady" }), "Normal traffic restored."));
     on("#b-killcache", () => {
       const node = this.sim.nodes.find(n => n.kind === "cache") || this.sim.nodes.find(n => n.kind === "db");
-      if (node) this.injectChaos({ kind: node.up ? "kill_node" : "restore_node", target: node.id });
+      if (node) this.runUiAction(() => this.injectChaos({ kind: node.up ? "kill_node" : "restore_node", target: node.id }), node.up ? node.label + " failure simulated." : node.label + " restored.");
     });
     on("#b-fix", () => this.autoFix());
     on("#b-lock", () => {
       const r = this.lockBlueprint();
-      if (!r.ok) { this.sim.log(`Lock refused: ${r.reason}`, "warn"); }
+      if (r.ok) document.querySelector("#twin-lock").scrollIntoView({ block: "start" });
+      if (!r.ok) { document.querySelector("#action-feedback").hidden = false; document.querySelector("#action-feedback").textContent = r.reason; this.sim.log(`Lock refused: ${r.reason}`, "warn"); }
     });
     on("#b-reset", () => this.loadPreset(this.sim.preset));
+    on("#b-download", () => this.download("ghost-twin-blueprint.md", this.blueprintText));
     this.dom.preset.innerHTML = Object.entries(PRESETS).map(([k, p]) => `<option value="${k}">${p.name}</option>`).join("");
     this.editor = new TopologyEditor(this);
     this.sizingPanel = new SizingPanel(this);
     this.dom.preset.addEventListener("change", (e) => this.loadPreset(e.target.value));
-    $("#sla-p99").addEventListener("change", (e) => this.sim.setSla({ p99Ms: +e.target.value }));
-    $("#sla-err").addEventListener("change", (e) => this.sim.setSla({ errorBudgetPct: +e.target.value }));
-    $("#load-rps").addEventListener("change", (e) => this.injectChaos({ kind: "traffic_spike", rps: +e.target.value }));
+    for (const [selector, key] of [["#sla-p99", "p99Ms"], ["#sla-err", "errorBudgetPct"]]) {
+      $(selector).addEventListener("change", event => {
+        if (event.target.reportValidity()) this.sim.setSla({ [key]: Number(event.target.value) });
+      });
+    }
+    $("#load-rps").addEventListener("change", (e) => {
+      if (e.target.reportValidity()) this.runUiAction(() => this.injectChaos({ kind: "traffic_spike", rps: +e.target.value }), "Custom traffic applied.");
+    });
     window.addEventListener("resize", () => this.resize());
     this.canvasObserver = new IntersectionObserver(([entry]) => {
       this.canvasVisible = entry.isIntersecting;
@@ -305,21 +340,31 @@ class Page {
     const s = this.sim;
     if (s.custom && !this.dom.preset.querySelector('option[value="custom"]')) this.dom.preset.add(new Option("Custom topology", "custom"));
     this.dom.preset.value = s.preset;
+    const small = String(s.preset === "small");
+    if (this.dom.canvas.dataset.small !== small) {
+      this.dom.canvas.dataset.small = small;
+      this.resize();
+    }
     const drafting = !!this.editor?.draft;
     this.dom.preset.disabled = drafting;
     document.querySelector("#b-reset").disabled = drafting;
-    document.querySelector("#topology-mode").textContent = drafting ? "? Draft ? not running" : s.locked ? "? Blueprint locked" : "? Simulation running";
+    document.querySelector("#topology-mode").textContent = drafting ? "Draft (not running)" : s.locked ? "Blueprint locked" : "Simulation running";
     document.querySelector("#edit-topology").disabled = s.locked;
     document.querySelector("#empty-topology").disabled = s.locked;
     const chaosNode = s.nodes.find(n => n.kind === "cache") || s.nodes.find(n => n.kind === "db");
     document.querySelector("#b-killcache").textContent = chaosNode ? `${chaosNode.up ? "Fail" : "Restore"} ${chaosNode.label}` : "Fail service";
     document.querySelector("#b-killcache").disabled = s.locked || !s.nodes.some(n => n.kind === "db" || n.kind === "cache");
+    document.querySelector("#peak-load").textContent = s.flashRps.toLocaleString() + " requests/sec";
+    document.querySelector("#surge-load").textContent = Math.min(200000, s.flashRps * 2).toLocaleString() + " requests/sec";
+    document.querySelector("#b-steady").textContent = "Normal / " + s.baseRps.toLocaleString() + "/s";
+    if (!drafting) document.querySelector("#topology-heading").textContent = s.presetName;
     document.querySelector("#load-rps").value = s.targetRps;
     document.querySelector("#sla-p99").value = s.sla.p99Ms;
     document.querySelector("#sla-err").value = s.sla.errorBudgetPct;
     document.querySelector("#sla-p99").disabled = s.locked;
     document.querySelector("#sla-err").disabled = s.locked;
-    for (const id of ["b-flash", "b-ddos", "b-steady", "b-fix", "b-lock", "load-rps", "sla-p99", "sla-err"]) document.getElementById(id).disabled = s.locked || !!this.editor?.draft;
+    for (const id of ["b-flash", "b-ddos", "b-steady", "b-fix", "load-rps", "sla-p99", "sla-err"]) document.getElementById(id).disabled = s.locked || !!this.editor?.draft;
+    document.querySelector("#b-lock").disabled = !this.checkLock().ok || this.ff > 0 || !!this.autoFixRunning || !!this.uiActionPending;
     if (this.editor?.draft) document.querySelector("#b-killcache").disabled = true;
     document.querySelector("#twin-lock").hidden = !s.locked;
     if (s.locked) {
@@ -331,17 +376,27 @@ class Page {
     const c = this.dom.canvas;
     const r = c.getBoundingClientRect();
     const d = Math.min(window.devicePixelRatio || 1, 1.5);
-    c.width = r.width * d; c.height = r.height * d;
-    this.ctx.setTransform(d, 0, 0, d, 0, 0);
-    this.W = r.width; this.H = r.height;
-    if (this.editor?.draft) this.editor.dirty = true;
+    const width = Math.round(r.width * d), height = Math.round(r.height * d);
+    if (c.width !== width || c.height !== height || this.W !== r.width || this.H !== r.height) {
+      c.width = width;
+      c.height = height;
+      this.ctx.setTransform(d, 0, 0, d, 0, 0);
+      this.W = r.width;
+      this.H = r.height;
+      if (this.editor?.draft) this.editor.dirty = true;
+    }
     document.querySelector(".canvas-pan").hidden = r.width <= c.parentElement.clientWidth;
     const sp = this.dom.spark;
     const sr = sp.getBoundingClientRect();
-    sp.width = sr.width * d; sp.height = sr.height * d;
-    this.sctx.setTransform(d, 0, 0, d, 0, 0);
-    this.SW = sr.width; this.SH = sr.height;
-    this.lastSparkSample = null;
+    const sparkWidth = Math.round(sr.width * d), sparkHeight = Math.round(sr.height * d);
+    if (sp.width !== sparkWidth || sp.height !== sparkHeight || this.SW !== sr.width || this.SH !== sr.height) {
+      sp.width = sparkWidth;
+      sp.height = sparkHeight;
+      this.sctx.setTransform(d, 0, 0, d, 0, 0);
+      this.SW = sr.width;
+      this.SH = sr.height;
+      this.lastSparkSample = null;
+    }
   }
 
   pos(n) {
@@ -487,7 +542,7 @@ class Page {
           g.font = "10px ui-monospace, monospace";
         }
         const copies = this.sim.pricing.vps ? `${this.sim.availableCopies(n).instances}/${n.inst}` : n.inst;
-        const tag = !this.sim.isUp(n) ? "DOWN" : `${copies}x · ρ ${Math.round(Math.min(n.util, 9.99) * 100)}% · ${Math.round(n.p99)}ms`;
+        const tag = !this.sim.isUp(n) ? "DOWN" : `${copies} / ${Math.round(Math.min(n.util, 9.99) * 100)}% · ${Math.round(n.p99)}ms`;
         g.fillText(tag, x, y + (showTechnology ? 11 : 6), w - 12);
         const barY = y + (showTechnology ? 18 : 15);
         g.fillStyle = "rgba(255,255,255,.08)"; g.fillRect(x - w / 2 + 12, barY, w - 24, 4);
@@ -509,12 +564,48 @@ class Page {
 
   renderKpis() {
     const k = this.sim.kpi, sla = this.sim.sla, ok = this.sim.slaOk();
-    const cell = (label, val, bad) => `<div class="kpi ${bad ? "bad" : ""}"><span>${label}</span><b>${val}</b></div>`;
+    const cell = (label, val, bad, detail = "") => `<div class="kpi ${bad ? "bad" : ""}"><span>${label}</span><b>${val}</b><small>${detail}</small></div>`;
     const kpis =
-      cell("p99 latency", `${k.p99} ms`, k.p99 > sla.p99Ms) + cell("error rate", `${k.err}%`, k.err > sla.errorBudgetPct) +
-      cell("offered", `${k.rps.toLocaleString()} rps`, false) + cell("good", `${k.good.toLocaleString()} rps`, false) +
-      cell("est. VPS bill", `$${this.sim.sizing().totals.monthlyUsd.toFixed(2)}/mo`, false) + cell("SLA", this.sim.locked ? "LOCKED ✓" : ok ? "MET ✓" : "BREACH", !ok);
-    if (this.lastKpis !== kpis) { this.dom.kpis.innerHTML = kpis; this.lastKpis = kpis; }
+      cell("Incoming traffic", k.rps.toLocaleString() + "/s", false, "Requests per second") +
+      cell("Successful traffic", k.good.toLocaleString() + "/s", false, "Requests served") +
+      cell("Response time (p99)", k.p99 + " ms", k.p99 > sla.p99Ms, "Target: " + sla.p99Ms + " ms") +
+      cell("Failed requests", k.err + "%", k.err > sla.errorBudgetPct, "Limit: " + sla.errorBudgetPct + "%");
+    const status = document.querySelector("#test-status");
+    const statusText = this.editor?.draft ? "Draft open" : this.sim.locked ? "Locked" : this.autoFixRunning ? "Repairing..." : (this.ff > 0 || this.uiActionPending) ? "Settling..." : ok ? "Targets met" : "Targets breached";
+    if (status.textContent !== statusText) status.textContent = statusText;
+    status.classList.toggle("negative", !ok);
+    if (this.lastKpis !== kpis) {
+      this.dom.kpis.innerHTML = kpis;
+      this.lastKpis = kpis;
+    }
+    const scenario = this.sim.targetRps === this.sim.baseRps && this.sim.scenario === "steady" ? "Normal traffic"
+      : this.sim.targetRps === this.sim.flashRps ? "Peak traffic"
+      : this.sim.targetRps === Math.min(200000, this.sim.flashRps * 2) ? "Double peak" : "Custom traffic";
+    const scenarioText = document.querySelector("#scenario-state");
+    const description = scenario + " / " + this.sim.targetRps.toLocaleString() + " requests per second";
+    if (scenarioText.textContent !== description) scenarioText.textContent = description;
+    const nodes = this.sim.nodes.filter(n => n.kind !== "source");
+    const offline = nodes.filter(n => !this.sim.isUp(n));
+    const busiest = nodes.reduce((a, b) => !a || b.util > a.util ? b : a, null);
+    const placement = this.sim.sizing().placement;
+    let insight = "Services are handling the current load. Run a peak or failure test to find limits.";
+    if (!placement.allPlaced) insight = placement.unplaced.length + " service copies cannot fit. Adjust VPS capacity or service reservations in Deployment.";
+    else if (offline.length) insight = offline.map(n => n.label).join(", ") + " unavailable. Restore the failed server or service to recover.";
+    else if (busiest && (!ok || busiest.util > 0.8)) insight = busiest.label + " is the busiest service at " + Math.round(busiest.util * 100) + "% of simulated request capacity. " + (ok ? "Performance targets still hold." : "Try Auto-fix or ask the AI architect for a fitting repair.");
+    const insightText = document.querySelector("#bottleneck-text");
+    if (insightText.textContent !== insight) insightText.textContent = insight;
+    document.querySelector("#bottleneck-panel").classList.toggle("negative", !ok || !placement.allPlaced);
+    const lockCheck = this.checkLock();
+    let exportStatus = lockCheck.reason;
+    if (this.sim.locked) exportStatus = "Blueprint exported. Reset to make changes.";
+    else if (this.ff > 0 || this.autoFixRunning || this.uiActionPending) exportStatus = "Wait for the current test to finish.";
+    else if (lockCheck.ok) exportStatus = "Passed the required load test. Lock the design and download Markdown.";
+    else if (lockCheck.reason.startsWith("The design was never proven")) exportStatus = "Pass a load test of at least " + (this.sim.baseRps * 3).toLocaleString() + " requests/sec to export.";
+    else if (lockCheck.reason.startsWith("The SLA is not met")) exportStatus = "Meet both performance targets before exporting.";
+    else if (lockCheck.reason.startsWith("The SLA has not held")) exportStatus = "Wait for three simulated seconds of stable performance.";
+    const exportText = document.querySelector("#export-status");
+    if (exportText.textContent !== exportStatus) exportText.textContent = exportStatus;
+    document.querySelector("#b-lock").disabled = !lockCheck.ok || this.ff > 0 || !!this.autoFixRunning || !!this.uiActionPending;
     const events = this.sim.events.slice(-9).reverse();
     const key = JSON.stringify(events);
     if (this.lastLog !== key) {
@@ -526,6 +617,7 @@ class Page {
         li.append(time, document.createTextNode(e.msg));
         return li;
       }));
+      document.querySelector("#activity-latest").textContent = events[0]?.msg || "No changes yet";
       this.lastLog = key;
     }
   }

@@ -99,6 +99,9 @@ export class SizingPanel {
       this.page.sizingBefore = before;
       this.page.syncDom();
       this.render();
+      this.find("#vps-feedback").textContent = "Settings saved. Check the updated server placement and traffic test.";
+    } else {
+      this.find("#vps-feedback").textContent = "Settings could not be applied. Check the values and try again.";
     }
   }
 
@@ -110,6 +113,8 @@ export class SizingPanel {
     try {
       const result = await this.page.configureVps(args);
       feedback.textContent = result.ok ? `Deployment updated. p99 ${result.after.endToEnd.p99Ms} ms, errors ${result.after.endToEnd.errorPct}%.` : result.reason;
+    } catch (error) {
+      feedback.textContent = "Deployment could not be updated: " + error.message;
     } finally {
       this.vpsPending = false;
       this.render();
@@ -233,26 +238,85 @@ export class SizingPanel {
     const summary = this.find("#vps-summary");
     summary.textContent = `${hosts.filter(host => host.up).length}/${hosts.length} VPS online · ${unplaced.length ? `${unplaced.length} copies cannot fit` : "All copies fit"}`;
     summary.classList.toggle("placement-warning", !!unplaced.length || hosts.some(host => !host.up));
-    tableRows(this.find("#vps-hosts"), hosts.map(host => {
-      const resourceCells = RESOURCE_KEYS.map(key => {
-        const cell = document.createElement("div");
-        cell.textContent = `${number(host.used[key])} used / ${number(host.remaining[key])} free`;
-        const details = document.createElement("small");
-        details.textContent = `${number(host.reserved[key])} OS / ${number(host.capacity[key])} total`;
-        const meter = document.createElement("progress");
-        meter.max = host.usable[key];
-        meter.value = host.used[key];
-        meter.setAttribute("aria-label", `${host.id} ${key} reservation`);
-        cell.append(meter, details);
-        return cell;
-      });
+    const order = new Map(this.page.sim.nodes.map((node, index) => [node.id, index]));
+    this.find("#vps-hosts").replaceChildren(...hosts.map(host => {
+      const card = document.createElement("article");
+      card.className = "host-card";
+      card.classList.toggle("offline", !host.up);
+      const heading = document.createElement("div");
+      heading.className = "host-heading";
+      const name = document.createElement("strong");
+      name.textContent = host.id.toUpperCase();
+      const state = document.createElement("span");
+      state.className = "host-state";
+      state.textContent = host.up ? "Online" : "Offline";
+      const price = document.createElement("span");
+      price.className = "host-price";
+      price.textContent = usd(host.monthlyUsd) + "/mo";
+      heading.append(name, state, price);
+      card.append(heading);
+      const labels = ["CPU (vCPU)", "RAM (GiB)", "Storage (GiB)"];
+      for (const [i, key] of RESOURCE_KEYS.entries()) {
+        const resource = document.createElement("div");
+        resource.className = "host-resource";
+        const title = document.createElement("div");
+        title.className = "resource-title";
+        const label = document.createElement("span");
+        label.textContent = labels[i] + " / " + number(host.capacity[key]) + " total";
+        const remaining = document.createElement("strong");
+        remaining.textContent = number(host.remaining[key]) + " free";
+        title.append(label, remaining);
+        const bar = document.createElement("div");
+        bar.className = "resource-bar";
+        bar.setAttribute("role", "img");
+        bar.setAttribute("aria-label", number(host.used[key]) + " used, " + number(host.reserved[key]) + " system reserve, " + number(host.remaining[key]) + " available");
+        for (const [className, value] of [["allocated", host.used[key]], ["reserved", host.reserved[key]]]) {
+          const segment = document.createElement("span");
+          segment.className = className;
+          segment.style.width = (value / host.capacity[key] * 100) + "%";
+          bar.append(segment);
+        }
+        const detail = document.createElement("small");
+        detail.textContent = number(host.used[key]) + " used, " + number(host.reserved[key]) + " system";
+        resource.append(title, bar, detail);
+        card.append(resource);
+      }
+      const serviceHeading = document.createElement("h4");
+      serviceHeading.textContent = "Services on this VPS";
+      const list = document.createElement("ul");
+      list.className = "host-services";
+      const groups = new Map();
+      const copies = [...host.allocations].sort((a, b) => order.get(a.serviceId) - order.get(b.serviceId) || a.copy - b.copy);
+      for (const copy of copies) {
+        if (!groups.has(copy.serviceId)) groups.set(copy.serviceId, []);
+        groups.get(copy.serviceId).push(copy);
+      }
+      for (const group of groups.values()) {
+        const copy = group[0];
+        const count = group.length;
+        const replicas = group.filter(item => item.replica).length;
+        const item = document.createElement("li");
+        const label = document.createElement("strong");
+        label.textContent = copy.label + " (" + count + (count === 1 ? " copy" : " copies") + (replicas ? ", " + replicas + " read" : "") + ")";
+        label.title = group.map(entry => "#" + entry.copy + (entry.replica ? " (read)" : "")).join(", ");
+        const resources = document.createElement("small");
+        resources.textContent = number(count * copy.demand.vcpu) + " vCPU / " + number(count * copy.demand.ramGiB) + " GiB RAM / " + number(count * copy.demand.storageGiB) + " GiB disk";
+        item.append(label, resources);
+        list.append(item);
+      }
+      if (!host.allocations.length) {
+        const item = document.createElement("li");
+        item.textContent = "No services placed";
+        list.append(item);
+      }
       const button = document.createElement("button");
       button.type = "button";
-      button.textContent = host.up ? "Fail VPS" : "Restore VPS";
-      button.setAttribute("aria-label", `${button.textContent} ${host.id}`);
-      button.addEventListener("click", () => this.page.injectChaos({ kind: host.up ? "kill_host" : "restore_host", target: host.id }));
-      return [`${host.id} · ${host.up ? "Online" : "Offline"} · ${usd(host.monthlyUsd)}`, ...resourceCells,
-        host.allocations.map(copy => `${copy.label} #${copy.copy}${copy.replica ? " (read)" : ""}`).join(", ") || "Empty", button];
+      button.className = host.up ? "danger" : "primary";
+      button.textContent = host.up ? "Simulate VPS failure" : "Restore VPS";
+      button.setAttribute("aria-label", (host.up ? "Fail VPS " : "Restore VPS ") + host.id);
+      button.addEventListener("click", () => this.page.runUiAction(() => this.page.injectChaos({ kind: host.up ? "kill_host" : "restore_host", target: host.id }), host.up ? "VPS failure simulated." : "VPS restored."));
+      card.append(serviceHeading, list, button);
+      return card;
     }));
     this.find("#vps-unplaced").textContent = unplaced.length
       ? `Unplaced: ${unplaced.map(copy => `${copy.label} #${copy.copy}`).join(", ")}. These copies provide no simulated capacity.` : "";

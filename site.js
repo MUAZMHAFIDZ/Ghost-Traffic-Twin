@@ -79,6 +79,15 @@ export class AssistantMount {
       if (!needsKey) {
         AssistantMount.greet();
       }
+      const input = document.querySelector("#ns-input");
+      for (const button of document.querySelectorAll("[data-prompt]")) {
+        button.addEventListener("click", () => {
+          if (input.disabled) return;
+          input.value = button.dataset.prompt;
+          input.dispatchEvent(new Event("input", { bubbles: true }));
+          input.focus();
+        });
+      }
       return booted.engine;
     } catch (error) {
       // The page must keep working without the assistant.
@@ -273,7 +282,7 @@ export class AssistantMount {
         "Tested peak load": `${Math.round(App.page.sim.peakSurvived).toLocaleString()} req/s`,
         "p99 latency": `${k.p99} ms (target ${App.page.sim.sla.p99Ms} ms)`,
         "Error rate": `${k.err}% (budget ${App.page.sim.sla.errorBudgetPct}%)`,
-        "Infra cost": `$${k.cost.toFixed(2)} per hour`,
+        "Monthly hosting estimate": `$${App.page.sim.sizing().totals.monthlyUsd.toFixed(2)} per month`,
         "Output": "ghost-twin-blueprint.md (Mermaid + declarative config)",
       };
     }

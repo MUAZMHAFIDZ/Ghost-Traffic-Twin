@@ -116,8 +116,8 @@ export class TopologyEditor {
     this.canvas.removeAttribute("tabindex");
     this.canvas.setAttribute("aria-label", "Live traffic flowing through the service topology");
     this.canvas.closest(".stage").classList.remove("drafting");
-    $("topology-heading").textContent = "Choose a starting design";
-    $("topology-hint").textContent = "Pick a template above, customize it, or build your own. Then test how it handles traffic.";
+    $("topology-heading").textContent = "Service architecture";
+    $("topology-hint").textContent = "Follow requests through your services. Edit the diagram to change the design.";
     this.page.syncDom();
     this.page.resize();
   }
