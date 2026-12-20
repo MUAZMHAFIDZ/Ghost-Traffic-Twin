@@ -13,6 +13,7 @@ class SiteActions {
     actions.register(SiteActions.readSla());
     actions.register(SiteActions.chaos());
     actions.register(SiteActions.deploy());
+    actions.register(SiteActions.verifiedRepair());
     actions.register(SiteActions.applyBudgetPlan());
     actions.register(SiteActions.rebalance());
     actions.register(SiteActions.lock());
@@ -40,7 +41,7 @@ class SiteActions {
         type: "object", additionalProperties: false,
         properties: { nodes: { type: "array", items: { type: "string" }, description: "Optional node ids to limit the queue metrics; omit for all nodes." }, includeArchitecture: { type: "boolean", description: "Include full architecture for construction or editing." },
           includeSizing: { type: "boolean", description: "Include resource estimates, pricing, budget and before/current comparison." },
-          evaluateSavings: { type: "boolean", description: "Run 20-second isolated savings trials. Tests a smaller VPS fleet and host outage. Includes sizing; no live mutation." } },
+          evaluateSavings: { type: "boolean", description: "Run 20-second isolated savings trials and compare each online VPS and each whole worker service outage at the required peak. Includes sizing; no live mutation." } },
       },
       execute: (args) => {
         const s = App.page.getState();
@@ -52,8 +53,16 @@ class SiteActions {
           s.sizing = App.page.sim.sizing();
           s.sizingComparison = App.page.sizingComparison();
           s.capacityTrial = App.page.sim.capacityTrial();
+          const repair = App.page.sim.repairTrial();
+          if (repair) {
+            const { trial, ...evidence } = repair;
+            s.repairTrial = evidence;
+          }
         }
-        if (args?.evaluateSavings) s.savings = App.page.sim.savingsTrials();
+        if (args?.evaluateSavings) {
+          s.savings = App.page.sim.savingsTrials();
+          s.failureTrials = App.page.sim.failureTrials();
+        }
         return s;
       },
     };
@@ -81,7 +90,7 @@ class SiteActions {
   static readSla() {
     return {
       name: "read_sla_targets",
-      description: "Read the visitor's SLA: the p99 latency target in ms, the error budget in percent, whether the SLA is met right now, and the highest load the design has survived so far. Call it before deciding whether a design is good enough. Changes nothing.",
+      description: "Read p99 and error targets, current request SLA, backgroundOk, required peak RPS, verified peak evidence and blueprintReadiness. Check these before deciding whether a design is qualified. Changes nothing.",
       effect: "read",
       inputSchema: { type: "object", properties: {}, additionalProperties: false },
       execute: () => App.page.sim.readSla(),
@@ -108,7 +117,7 @@ class SiteActions {
   static deploy() {
     return {
       name: "deploy_resilience_pattern",
-      description: "Apply one reversible resilience pattern: redis_cache (target database to insert an 85% hit cache on an incoming path, or target a dead cache to restart it), rate_limiter (target, max rps), circuit_breaker (target, stale fallback), read_replica (1–3 replicas), autoscale (target, desired instances capped at maxInstances), retry_backoff (damps retries). On success, result.after contains settled node and end-to-end metrics. Size scaling from arrivalRps and capacityRpsPerInstance, check placement and effective capacityRps; check result.ok.",
+      description: "Apply one reversible resilience pattern: redis_cache (target database to insert an 85% hit cache on an incoming path, or target a dead cache to restart it), rate_limiter (target, max rps), circuit_breaker (target, stale fallback), read_replica (1–3 replicas), autoscale (target, desired instances capped at maxInstances), retry_backoff (damps retries). Repairs that increase unplaced copies are refused with projected placement and fleet estimate. On success, result.after contains settled metrics. Size scaling from arrivalRps and capacityRpsPerInstance after retry backoff; check result.ok, backgroundOk and interrupted.",
       effect: "write",
       inputSchema: {
         type: "object", additionalProperties: false, required: ["pattern"],
@@ -135,6 +144,28 @@ class SiteActions {
     };
   }
 
+  static verifiedRepair() {
+    return {
+      name: "apply_verified_repair_plan",
+      description: "Apply the exact qualified repairTrial steps from a fresh inspection, after browser approval. Re-test the entire plan on a local copy at the current requested traffic. Apply atomically only when placement, hosting budget, request SLA and background work pass. Pass the expectedVersion and exact steps. Does not change the VPS fleet or traffic.",
+      effect: "write",
+      inputSchema: {
+        type: "object", additionalProperties: false, required: ["expectedVersion", "steps"],
+        properties: {
+          expectedVersion: { type: "integer", minimum: 0 },
+          steps: { type: "array", minItems: 1, maxItems: 40, items: {
+            type: "object", additionalProperties: false, required: ["pattern"],
+            properties: {
+              pattern: { type: "string", enum: ["redis_cache", "rate_limiter", "circuit_breaker", "read_replica", "autoscale", "retry_backoff"] },
+              target: { type: "string" }, value: { type: "number" },
+            },
+          } },
+        },
+      },
+      execute: args => App.page.applyVerifiedRepair(args),
+    };
+  }
+
   static applyBudgetPlan() {
     return {
       name: "apply_budget_plan",
@@ -158,7 +189,7 @@ class SiteActions {
   static lock() {
     return {
       name: "lock_architecture_blueprint",
-      description: "Freeze the tested topology and download a blueprint file with a Mermaid diagram and declarative infrastructure config. The site refuses unless the SLA holds right now and the design survived at least 3x the baseline load. Cannot be undone: the twin stops accepting changes until reset. In the turn you call it, first call inspect_node_queue_depth and wait for its result, and pass its version as expectedVersion. The browser asks the visitor to confirm.",
+      description: "Freeze and export the tested topology with Mermaid, declarative config, peak evidence and isolated outage results. Requires hosting budget, full placement, healthy services, cleared background work, stable request SLA and a proven peak at least max(preset peak, 3x baseline), capped at 200000 RPS. Outage tolerance is reported as risk. Cannot be undone until reset. Inspect first and pass its version as expectedVersion. Browser confirmation required.",
       effect: "irreversible",
       inputSchema: {
         type: "object", additionalProperties: false, required: ["expectedVersion"],

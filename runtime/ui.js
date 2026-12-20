@@ -63,7 +63,7 @@ export const API_KEY_PROVIDERS = [
     name: "Google AI Studio",
     keyUrl: "https://aistudio.google.com/apikey",
     router: "https://generativelanguage.googleapis.com/v1beta/openai",
-    model: "models/gemini-3.8-flash",
+    model: "models/gemini-3.1-flash-lite",
     // AI Studio now creates "AQ." keys; keys made earlier start with "AIza".
     keyPrefixes: ["AIza", "AQ."],
     accessNote: "Free tier",
@@ -397,6 +397,18 @@ export function mountApp(root, { engine, trace, manifest, connect = null }) {
       </div>
       ${canConnectOtari ? `<div class="ns-hint">Connect with Otari: sign in to otari.ai and approve a key for this site, with nothing to copy. You choose its spending limit and when it expires.</div>` : ""}
       ${canConnect ? `<div class="ns-hint">Connect with OpenRouter: sign in and approve a key for this site, with nothing to copy. It uses a free model, which has a daily limit.</div>` : ""}
+      <label id="ns-gemini-choice" hidden>Gemini model
+        <select id="ns-gemini-model">
+          <option value="models/gemini-3.1-flash-lite">Gemini 3.1 Flash-Lite</option>
+          <option value="models/gemini-3.5-flash-lite">Gemini 3.5 Flash-Lite</option>
+          <option value="models/gemini-3.8-flash">Gemini 3.8 Flash</option>
+          <option value="models/gemini-3.6-flash">Gemini 3.6 Flash</option>
+          <option value="models/gemini-3-flash-preview">Gemini 3 Flash (preview)</option>
+          <option value="models/gemini-3.1-pro-preview">Gemini 3.1 Pro (preview)</option>
+          <option value="">Custom model (advanced settings)</option>
+        </select>
+        <small>Switch models and save if a provider is busy. Availability depends on your account.</small>
+      </label>
       <details class="ns-settings-advanced">
         <summary>Advanced settings (optional)</summary>
         <div class="ns-settings-advanced-body">
@@ -1098,6 +1110,8 @@ export function mountApp(root, { engine, trace, manifest, connect = null }) {
   const keyEl = root.querySelector("#ns-key");
   const modelEl = root.querySelector("#ns-model");
   const modelOptionsEl = root.querySelector("#ns-model-options");
+  const geminiChoice = root.querySelector("#ns-gemini-choice");
+  const geminiModel = root.querySelector("#ns-gemini-model");
   const hintEl = root.querySelector("#ns-router-hint");
   const profileHintEl = root.querySelector("#ns-profile-hint");
   const saveProfileBtn = root.querySelector("#ns-save-profile");
@@ -1240,6 +1254,9 @@ export function mountApp(root, { engine, trace, manifest, connect = null }) {
     url && ((mockUrl && normalizedRouter(url) === normalizedRouter(mockUrl)) || /:8003(\/|$)/.test(url)),
   );
   const refreshHint = () => {
+    geminiChoice.hidden = !routerEl.value.trim().startsWith("https://generativelanguage.googleapis.com/");
+    geminiModel.value = Array.from(geminiModel.options).find(option =>
+      option.value.replace(/^models\//, "") === modelEl.value.trim().replace(/^models\//, ""))?.value || "";
     const hasKey = keyEl.value.trim().length > 0;
     if (hasKey && isMockRouter(routerEl.value.trim())) {
       hintEl.className = "ns-hint warn";
@@ -1413,6 +1430,15 @@ export function mountApp(root, { engine, trace, manifest, connect = null }) {
     refreshHint();
   });
   routerEl.addEventListener("input", refreshHint);
+  geminiModel.addEventListener("change", () => {
+    if (!geminiModel.value) {
+      root.querySelector(".ns-settings-advanced").open = true;
+      modelEl.focus();
+      return;
+    }
+    modelEl.value = geminiModel.value;
+    refreshHint();
+  });
   modelEl.addEventListener("input", () => {
     const normalized = normalizeModelName(modelEl.value);
     if (normalized !== modelEl.value.trim() && normalized) modelEl.value = normalized;

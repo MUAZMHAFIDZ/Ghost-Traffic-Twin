@@ -6,6 +6,17 @@ import { DEFAULT_VPS, VPS_FIELDS, validateVps } from "./placement.js";
 // Pure logic, no DOM, so Node tests and the page share one set of rules.
 
 export const PRESETS = {
+  shop: {
+    name: "Small online shop ($8 budget)", baseRps: 100, flashRps: 300,
+    description: "A lightweight storefront with embedded SQLite and static assets. Illustrative burst traffic, 2 RPS monthly average, one $7 VPS and $1 hosting headroom. A single host outage stops the shop.",
+    deployment: { vps: { count: 1, vcpu: 2, ramGiB: 1, storageGiB: 40, reservePct: 20, monthlyUsd: 7 },
+      budget: 8, averageRps: 2, allocations: { gateway: [0.15, 0.15, 2], app: [1.1, 0.6, 18] } },
+    nodes: [
+      { id: "users", label: "Shoppers", kind: "source", x: 0.08, y: 0.5 },
+      { id: "gateway", label: "Reverse proxy", kind: "gateway", technology: "NGINX", cap: 1000, inst: 1, base: 3, max: 4, x: 0.35, y: 0.5 },
+      { id: "app", label: "Storefront + SQLite", kind: "backend", technology: "Node.js / SQLite", cap: 500, inst: 1, base: 10, max: 1, x: 0.75, y: 0.5 },
+    ], edges: [["users", "gateway", 1], ["gateway", "app", 1]],
+  },
   small: {
     name: "Small web app (single VPS)", baseRps: 200, flashRps: 650,
     description: "A reverse proxy, web app and database on one server.",
@@ -144,6 +155,7 @@ export class Sim {
     node.max = Math.max(node.max, instances);
     this.setPricing(pricing);
     this.peakSurvived = 0;
+    this.peakEvidence = null;
     this.okStreak = this.stableOkStreak = 0;
     this.log(`Service settings updated: ${node.label}, ${instances} copies at ${cap} RPS each`);
     return { ok: true, version: this.version };
@@ -164,6 +176,53 @@ export class Sim {
     return { ok: true, version: this.version };
   }
 
+  repairSteps() {
+    const steps = !["ecommerce", "ingest"].includes(this.preset) ? [
+      { pattern: "retry_backoff" },
+      ...this.nodes.filter(n => n.kind !== "source" && n.kind !== "db" && this.isUp(n) && n.util > 0.8 && n.inst < n.max)
+        .map(n => ({ pattern: "autoscale", target: n.id, value: Math.min(n.max, Math.max(n.inst + 1, Math.ceil(n.lam / (n.cap * 0.75)))) })),
+    ] : [
+      this.nodes.some(n => n.kind === "cache") ? { pattern: "redis_cache" } : { pattern: "redis_cache", target: "db" },
+      { pattern: "retry_backoff" },
+      { pattern: "rate_limiter", target: "gateway", value: Math.round(this.targetRps * 1.3) },
+      { pattern: "autoscale", target: "gateway", value: 9 }, { pattern: "autoscale", target: "auth", value: 10 },
+      { pattern: "autoscale", target: "catalog", value: 10 }, { pattern: "autoscale", target: "checkout", value: 10 },
+      { pattern: "autoscale", target: "worker", value: 12 },
+      { pattern: "circuit_breaker", target: "db" }, ...(this.preset === "ecommerce" ? [{ pattern: "read_replica", target: "db", value: 1 }] : []),
+    ];
+    return this.slaOk() && this.backgroundOk() && this.sizing().placement.allPlaced ? [] : steps;
+  }
+
+  // The same playbook used by Auto-fix, measured on a copy at the current load.
+  repairTrial() {
+    if (this.locked || !this.healthyDesign()) return null;
+    const steps = this.repairSteps();
+    if (!steps.length) return null;
+    const trial = Object.assign(Object.create(Sim.prototype), structuredClone(this));
+    for (const step of steps) {
+      if (!trial.deploy(step).ok) return null;
+    }
+    trial.warm(20);
+    const result = { ...trial.readSla(), allPlaced: trial.sizing().placement.allPlaced,
+      monthlyUsd: trial.sizing().totals.monthlyUsd, budget: trial.sizing().budget };
+    return { expectedVersion: this.version, targetRps: this.targetRps, steps, simulatedSeconds: 20, result,
+      qualifies: trial.stableOkStreak >= 3 && trial.healthyDesign() && result.budget.withinBudget, trial };
+  }
+
+  applyVerifiedRepair({ expectedVersion, steps }) {
+    if (this.locked || expectedVersion !== this.version) return { ok: false, reason: "The repair plan is stale or the blueprint is locked. Inspect again." };
+    const plan = this.repairTrial();
+    if (!plan?.qualifies) return { ok: false, reason: "The current repair trial does not qualify. Inspect again." };
+    if (!Array.isArray(steps) || steps.length !== plan.steps.length
+      || steps.some((step, index) => !step || ["pattern", "target", "value"].some(key => step[key] !== plan.steps[index][key]))) {
+      return { ok: false, reason: "The approved steps differ from the qualified trial. Use the exact expected steps, omitting fields that are absent.",
+        expectedVersion: plan.expectedVersion, expectedSteps: plan.steps };
+    }
+    Object.assign(this, plan.trial);
+    this.log("Applied the verified repair plan", "ok");
+    return { ok: true, version: this.version, result: plan.result, steps: plan.steps };
+  }
+
   // Each probe starts from the same live state and runs at the configured target load.
   scalingProbe(changes = [], failedCacheId, vps, failedHostId) {
     const trial = Object.assign(Object.create(Sim.prototype), structuredClone(this));
@@ -173,7 +232,7 @@ export class Sim {
     if (failedCacheId) trial.chaos({ kind: "kill_node", target: failedCacheId });
     if (failedHostId) trial.chaos({ kind: "kill_host", target: failedHostId });
     trial.warm(20);
-    return { p99Ms: trial.kpi.p99, errorPct: trial.kpi.err, slaMet: trial.slaOk(),
+    return { p99Ms: trial.kpi.p99, errorPct: trial.kpi.err, slaMet: trial.slaOk(), backgroundOk: trial.backgroundOk(),
       stableSla: trial.stableOkStreak >= 3, monthlyUsd: trial.sizing().totals.monthlyUsd,
       allPlaced: trial.sizing().placement?.allPlaced ?? true };
   }
@@ -219,7 +278,7 @@ export class Sim {
       throw new Error(`Unknown preset ${preset}`);
     }
     if (this.preset !== preset && preset !== "custom") {
-      this.pricing = { ...structuredClone(DEFAULT_PRICING), ...structuredClone(p.deployment), allocations: {}, assignments: {}, hostOverrides: {} };
+      this.pricing = { ...structuredClone(DEFAULT_PRICING), allocations: {}, assignments: {}, hostOverrides: {}, ...structuredClone(p.deployment) };
     } else if (preset === "custom") {
       const retained = new Set(p.nodes.filter(n => this.node(n.id)?.kind === n.kind).map(n => n.id));
       this.pricing = { ...this.pricing,
@@ -250,6 +309,7 @@ export class Sim {
     this.history = [];
     this.events = [];
     this.peakSurvived = 0;
+    this.peakEvidence = null;
     this.okStreak = 0;
     this.stableOkStreak = 0;
     this.kpi = { p99: 0, err: 0, rps: 0, good: 0, cost: 0 };
@@ -277,6 +337,7 @@ export class Sim {
     this.load("custom");
     this.sla = sla;
     this.peakSurvived = 0;
+    this.peakEvidence = null;
     this.okStreak = this.stableOkStreak = 0;
     return { ok: true, version: this.version };
   }
@@ -296,7 +357,7 @@ export class Sim {
     this.version += 1;
     this.okStreak = 0;
     this.stableOkStreak = 0;
-    if (invalidatePeak) this.peakSurvived = 0;
+    if (invalidatePeak) { this.peakSurvived = 0; this.peakEvidence = null; }
   }
 
   // ---- capacity ------------------------------------------------------------------
@@ -488,9 +549,10 @@ export class Sim {
     const ok = this.slaOk();
     this.okStreak = ok ? this.okStreak + dt : 0;
     const stableLoad = Math.abs(this.rps - this.targetRps) < 0.5;
-    this.stableOkStreak = ok && stableLoad ? this.stableOkStreak + dt : 0;
-    if (this.stableOkStreak >= 3 && this.targetRps > this.peakSurvived) {
+    this.stableOkStreak = ok && stableLoad && this.backgroundOk() ? this.stableOkStreak + dt : 0;
+    if (this.stableOkStreak >= 3 && this.healthyDesign() && this.targetRps > this.peakSurvived) {
       this.peakSurvived = this.targetRps;
+      this.peakEvidence = { rps: this.targetRps, p99Ms: this.kpi.p99, errorPct: this.kpi.err };
     }
     if (this.t >= this.sampleAt) {
       this.sampleAt = this.t + 0.5;
@@ -509,6 +571,42 @@ export class Sim {
 
   slaOk() {
     return this.kpi.p99 <= this.sla.p99Ms && this.kpi.err <= this.sla.errorBudgetPct;
+  }
+
+  backgroundOk() {
+    return this.nodes.filter(n => n.async || n.kind === "worker" || n.kind === "queue")
+      .every(n => this.isUp(n) && n.q <= 1 && n.util <= 1 && (1 - n.S) * 100 <= this.sla.errorBudgetPct);
+  }
+
+  healthyDesign() {
+    return !this.failedHosts.length && this.nodes.every(n => n.up && n.slow === 1)
+      && this.sizing().placement?.allPlaced !== false;
+  }
+
+  requiredPeak() {
+    return Math.min(200000, Math.max(this.flashRps, this.baseRps * 3));
+  }
+
+  // Isolated single-failure experiments at the required peak, using the same model.
+  failureTrials() {
+    const baseline = Object.assign(Object.create(Sim.prototype), structuredClone(this));
+    baseline.locked = false;
+    baseline.chaos({ kind: "traffic_spike", rps: this.requiredPeak() });
+    baseline.warm(20);
+    const measure = trial => ({ p99Ms: trial.kpi.p99, errorPct: trial.kpi.err,
+      requestSlaMet: trial.slaOk(), backgroundOk: trial.backgroundOk(),
+      stableSla: trial.stableOkStreak >= 3, monthlyUsd: trial.sizing().totals.monthlyUsd });
+    const scenarios = [
+      ...baseline.sizing().placement.hosts.filter(h => h.up).map(h => ({ kind: "kill_host", target: h.id })),
+      ...baseline.nodes.filter(n => n.kind === "worker" || n.async).map(n => ({ kind: "kill_node", target: n.id })),
+    ];
+    return { targetRps: baseline.targetRps, simulatedSeconds: 20, baseline: measure(baseline),
+      outages: scenarios.map(scenario => {
+        const trial = Object.assign(Object.create(Sim.prototype), structuredClone(baseline));
+        trial.chaos(scenario);
+        trial.warm(20);
+        return { ...scenario, ...measure(trial) };
+      }) };
   }
 
   status(n) {
@@ -542,7 +640,8 @@ export class Sim {
     }));
     nodes.sort((a, b) => b.utilizationPct - a.utilizationPct);
     return {
-      topology: this.presetName, simTimeSec: +this.t.toFixed(1), scenario: this.scenario, offeredRps: Math.round(this.rps),
+      topology: this.presetName, simTimeSec: +this.t.toFixed(1), scenario: this.scenario, targetRps: this.targetRps, offeredRps: Math.round(this.rps),
+      blueprintReadiness: this.checkLock(), backgroundOk: this.backgroundOk(), requiredPeakRps: this.requiredPeak(), peakEvidence: this.peakEvidence,
       retryAmplification: +(1 + Math.min(this.retries * this.clientFail, this.retries)).toFixed(2),
       endToEnd: { p99Ms: this.kpi.p99, errorPct: this.kpi.err, goodRps: this.kpi.good, slaMet: this.slaOk() },
       bottleneck: nodes[0] ? nodes[0].id : null, nodes, version: this.version,
@@ -556,7 +655,8 @@ export class Sim {
     return {
       p99LatencyTargetMs: this.sla.p99Ms, errorBudgetPct: this.sla.errorBudgetPct,
       currentP99Ms: this.kpi.p99, currentErrorPct: this.kpi.err, slaMet: this.slaOk(),
-      peakLoadSurvivedRps: Math.round(this.peakSurvived), baselineRps: this.baseRps, version: this.version,
+      peakLoadSurvivedRps: Math.round(this.peakSurvived), baselineRps: this.baseRps, requiredPeakRps: this.requiredPeak(),
+      backgroundOk: this.backgroundOk(), blueprintReadiness: this.checkLock(), peakEvidence: this.peakEvidence, version: this.version,
     };
   }
 
@@ -713,14 +813,17 @@ export class Sim {
   checkLock() {
     if (this.locked) { return { ok: false, reason: "The blueprint is already locked." }; }
     if (this.sizing().placement?.allPlaced === false) return { ok: false, reason: "Some service copies cannot fit on the VPS fleet. Resolve placement before locking." };
+    if (!this.sizing().budget.withinBudget) return { ok: false, reason: "Monthly hosting exceeds the budget. Adjust the plan or budget." };
+    if (!this.healthyDesign()) return { ok: false, reason: "Restore failed or degraded services and servers before exporting." };
+    if (!this.backgroundOk()) return { ok: false, reason: "Background work is unavailable, overloaded or queued. Restore capacity and clear the backlog." };
     if (!this.slaOk()) {
       return { ok: false, reason: `The SLA is not met right now (p99 ${this.kpi.p99} ms vs ${this.sla.p99Ms} ms, errors ${this.kpi.err}% vs ${this.sla.errorBudgetPct}%). Fix the bottleneck first.` };
     }
-    if (this.okStreak < 3) {
+    if (this.stableOkStreak < 3) {
       return { ok: false, reason: "The SLA has not held for 3 simulated seconds yet. Wait for the system to settle." };
     }
-    if (this.peakSurvived < this.baseRps * 3) {
-      return { ok: false, reason: `The design was never proven under load. Survive a spike of at least ${this.baseRps * 3} req/s first (best so far ${Math.round(this.peakSurvived)}).` };
+    if (this.peakSurvived < this.requiredPeak()) {
+      return { ok: false, reason: `The design was never proven under load. Survive a spike of at least ${this.requiredPeak()} req/s first (best so far ${Math.round(this.peakSurvived)}).` };
     }
     return { ok: true };
   }
@@ -728,10 +831,11 @@ export class Sim {
   lock() {
     const check = this.checkLock();
     if (!check.ok) { return check; }
+    const failureTrials = this.failureTrials();
     this.locked = true;
     this.bump(false);
     this.log("LOCKED: architecture blueprint generated", "ok");
-    return { ok: true, ...this.blueprint() };
+    return { ok: true, ...this.blueprint(), failureTrials };
   }
 
   blueprint() {
@@ -768,7 +872,7 @@ export class Sim {
     return {
       mermaid: mm.join("\n"), yaml, testedPeakRps: Math.round(this.peakSurvived),
       costPerHourUsd: this.sizing().totals.hourlyUsd, p99Ms: this.kpi.p99, errorPct: this.kpi.err,
-      sizing: this.sizing(),
+      sizing: this.sizing(), peakEvidence: this.peakEvidence,
     };
   }
 }

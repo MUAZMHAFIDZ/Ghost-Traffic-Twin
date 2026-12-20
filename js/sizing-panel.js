@@ -39,6 +39,23 @@ export class SizingPanel {
     this.find = id => this.root.querySelector(id);
     this.vpsForm = this.find("#vps-form");
     this.form = this.find("#sizing-pricing");
+    this.budgetForm = document.querySelector("#quick-budget");
+    this.exampleBudget = this.budgetForm.querySelector("#use-example-budget");
+    this.budgetForm.addEventListener("submit", event => {
+      event.preventDefault();
+      const budget = Number(this.budgetForm.elements.budget.value);
+      if (this.applyPricing({ budget })) {
+        this.page.manualBudget = budget;
+        this.render();
+      }
+    });
+    this.exampleBudget.addEventListener("click", () => {
+      const suggested = this.page.exampleBudget();
+      if (suggested == null) return;
+      this.applyPricing({ budget: suggested });
+      this.page.manualBudget = null;
+      this.render();
+    });
     this.servicesForm = this.find("#service-allocation");
     this.hostForm = this.find("#vps-overrides");
     this.hostDialog = this.find("#host-edit-dialog");
@@ -191,12 +208,15 @@ export class SizingPanel {
     const before = this.page.sizingSnapshot("Before planning change");
     before.previousDeploymentPricing = sim.pricing;
     if (sim.setPricing({ ...sim.pricing, ...changes })) {
+      if (changes.budget != null && changes.budget !== before.previousDeploymentPricing.budget) this.page.manualBudget = changes.budget;
       this.page.sizingBefore = before;
       this.page.syncDom();
       this.render();
       this.find("#vps-feedback").textContent = "Settings saved. Check the updated server placement and traffic test.";
+      return true;
     } else {
       this.find("#vps-feedback").textContent = "Settings could not be applied. Check the values and try again.";
+      return false;
     }
   }
 
@@ -229,8 +249,11 @@ export class SizingPanel {
     if (priceKey !== this.lastPriceKey) {
       this.lastPriceKey = priceKey;
       for (const [key] of PRICING_FIELDS) this.form.elements[key].value = sim.pricing[key];
+      this.budgetForm.elements.budget.value = sim.pricing.budget;
     }
     const controlsDisabled = sim.locked || !!this.page.editor?.draft || !!this.page.autoFixRunning || !!this.vpsPending || !!this.page.uiActionPending;
+    for (const control of this.budgetForm.elements) control.disabled = controlsDisabled;
+    this.exampleBudget.hidden = this.page.manualBudget == null || this.page.exampleBudget() == null;
     if (estimate !== this.lastEstimate) {
       this.lastEstimate = estimate;
       this.find("#sizing-monthly").textContent = usd(totals.monthlyUsd) + "/mo";

@@ -2,7 +2,7 @@
 // which both the page's buttons and the agents' website_* actions call.
 import { Sim, PRESETS } from "./js/sim.js";
 import { TopologyEditor } from "./js/topology-editor.js";
-import { estimateSizing } from "./js/sizing.js";
+import { estimateSizing, recommendVps } from "./js/sizing.js";
 import { SizingPanel } from "./js/sizing-panel.js";
 import { enableSelectSearch } from "./js/select-search.js";
 
@@ -83,7 +83,7 @@ class Page {
     this.syncDom();
     await this.settle(args.kind === "traffic_spike" ? 8 : 5);
     this.render();
-    return { ...r, after: this.getState() };
+    return { ...r, after: this.getState(), interrupted: this.sim.version !== r.version };
   }
 
   async configureVps(args) {
@@ -101,6 +101,16 @@ class Page {
 
   async deploy(args) {
     if (this.editor?.draft) return { ok: false, reason: "Apply or cancel the topology draft first." };
+    // Validate a repair against the same fixed fleet before applying it.
+    const probe = Object.assign(Object.create(Sim.prototype), structuredClone(this.sim));
+    const preview = probe.deploy(args);
+    if (!preview.ok) return preview;
+    const projected = probe.sizing();
+    if (projected.placement.unplaced.length > this.sim.sizing().placement.unplaced.length) {
+      return { ok: false, reason: "This repair would leave additional copies unplaced. Try a smaller change or review fleet sizing.",
+        unplacedCopies: projected.placement.unplaced.length, monthlyUsd: projected.totals.monthlyUsd,
+        budget: projected.budget, uniformFleetEstimate: recommendVps(projected) };
+    }
     const before = this.sizingSnapshot("Before " + args.pattern.replaceAll("_", " "));
     const r = this.sim.deploy(args);
     if (!r.ok) { return r; }
@@ -109,7 +119,18 @@ class Page {
     this.syncDom();
     await this.settle(14);
     this.render();
-    return { ...r, after: this.getState() };
+    return { ...r, after: this.getState(), interrupted: this.sim.version !== r.version };
+  }
+
+  applyVerifiedRepair(args) {
+    if (this.editor?.draft || this.autoFixRunning || this.uiActionPending) return { ok: false, reason: "Finish the current simulation action first." };
+    const before = this.sizingSnapshot("Before verified repair");
+    const result = this.sim.applyVerifiedRepair(args);
+    if (!result.ok) return result;
+    this.sizingBefore = before;
+    this.particles = []; this.spawnAcc = {};
+    if (this.dom) { this.syncDom(); this.render(); }
+    return { ...result, after: this.getState() };
   }
 
   async applyBudgetPlan(args) {
@@ -149,15 +170,17 @@ class Page {
     }
     const r = this.sim.lock();
     if (!r.ok) { return r; }
-    const md = `# Ghost-Traffic-Twin blueprint\n\nTested peak: **${r.testedPeakRps.toLocaleString()} req/s** · p99 **${r.p99Ms} ms** · errors **${r.errorPct}%** · estimated **$${r.costPerHourUsd.toFixed(2)}/h** · **$${r.sizing.totals.monthlyUsd.toFixed(2)}/mo**\n\n## Diagram\n\n\`\`\`mermaid\n${r.mermaid}\n\`\`\`\n\n## Declarative config\n\n\`\`\`yaml\n${r.yaml}\n\`\`\`\n`;
+    const md = `# Ghost-Traffic-Twin blueprint\n\nTested peak: **${r.testedPeakRps.toLocaleString()} req/s** | peak p99 **${r.peakEvidence.p99Ms} ms** | peak errors **${r.peakEvidence.errorPct}%**\n\nAt export: p99 **${r.p99Ms} ms** | errors **${r.errorPct}%** | estimated **$${r.costPerHourUsd.toFixed(2)}/h** | **$${r.sizing.totals.monthlyUsd.toFixed(2)}/mo**\n\n## Diagram\n\n\`\`\`mermaid\n${r.mermaid}\n\`\`\`\n\n## Declarative config\n\n\`\`\`yaml\n${r.yaml}\n\`\`\`\n`;
     this.blueprintText = md + "\n## Infrastructure sizing and cost (illustrative USD)\n\n"
       + "The VPS specifications, service reservations, traffic assumptions and budget are included below.\n\n"
-      + "```json\n" + JSON.stringify(r.sizing, null, 2) + "\n```\n";
+      + "```json\n" + JSON.stringify(r.sizing, null, 2) + "\n```\n"
+      + "\n## Peak evidence and failure trade-offs\n\nResults are isolated 20-second simulations. Worker service failure means all its copies stop. Outage tolerance is a reported risk, and production performance requires real load tests.\n\n"
+      + "```json\n" + JSON.stringify({ peakEvidence: r.peakEvidence, failureTrials: r.failureTrials }, null, 2) + "\n```\n";
     this.download("ghost-twin-blueprint.md", this.blueprintText);
     this.syncDom();
     return { ok: true, testedPeakRps: r.testedPeakRps, p99Ms: r.p99Ms, errorPct: r.errorPct, costPerHourUsd: r.costPerHourUsd,
       costPerMonthUsd: r.sizing.totals.monthlyUsd, resources: r.sizing.totals, budget: r.sizing.budget,
-      downloaded: "ghost-twin-blueprint.md", mermaid: r.mermaid };
+      peakEvidence: r.peakEvidence, failureTrials: r.failureTrials, downloaded: "ghost-twin-blueprint.md", mermaid: r.mermaid };
   }
 
   download(name, text) {
@@ -206,9 +229,16 @@ class Page {
     this.sizingBefore.previousDeploymentPricing = this.sim.pricing;
     this.editor?.close();
     this.sim.load(id);
+    if (this.manualBudget != null && this.sim.pricing.budget !== this.manualBudget) {
+      this.sim.setPricing({ ...this.sim.pricing, budget: this.manualBudget });
+    }
     this.clearVisualState();
     this.syncDom();
     this.render();
+  }
+
+  exampleBudget() {
+    return PRESETS[this.sim.preset]?.deployment.budget ?? null;
   }
 
   // ---------- UI ----------
@@ -270,6 +300,10 @@ class Page {
       return { ok: true };
     }, "Failures restored. Current traffic test continues."));
     on("#b-fix", () => this.autoFix());
+    on("#b-risk", () => {
+      this.riskReport = { version: this.sim.version, sim: this.sim, ...this.sim.failureTrials() };
+      this.render();
+    });
     on("#b-lock", () => {
       const r = this.lockBlueprint();
       if (r.ok) document.querySelector("#twin-lock").scrollIntoView({ block: "start" });
@@ -320,19 +354,7 @@ class Page {
     const result = document.querySelector("#twin-comparison");
     result.hidden = false;
     result.textContent = "Running the deterministic resilience playbook…";
-    let steps = !["ecommerce", "ingest"].includes(s.preset) ? [
-      { pattern: "retry_backoff" },
-      ...s.nodes.filter(n => n.kind !== "source" && n.kind !== "db" && s.isUp(n) && n.util > 0.8 && n.inst < n.max)
-        .map(n => ({ pattern: "autoscale", target: n.id, value: Math.min(n.max, Math.max(n.inst + 1, Math.ceil(n.lam / (n.cap * 0.75)))) })),
-    ] : [
-      { pattern: "redis_cache" }, { pattern: "retry_backoff" },
-      { pattern: "rate_limiter", target: "gateway", value: Math.round(s.targetRps * 1.3) },
-      { pattern: "autoscale", target: "gateway", value: 9 }, { pattern: "autoscale", target: "auth", value: 10 },
-      { pattern: "autoscale", target: "catalog", value: 10 }, { pattern: "autoscale", target: "checkout", value: 10 },
-      { pattern: "autoscale", target: "worker", value: 12 },
-      { pattern: "circuit_breaker", target: "db" }, ...(s.preset === "ecommerce" ? [{ pattern: "read_replica", value: 1 }] : []),
-    ];
-    if (s.slaOk() && s.sizing().placement.allPlaced) steps = [];
+    let steps = s.repairSteps();
     const probe = Object.assign(Object.create(Sim.prototype), structuredClone(s));
     for (const step of steps) probe.deploy(step);
     const needsCapacity = !probe.sizing().placement.allPlaced;
@@ -349,7 +371,7 @@ class Page {
       // On a fixed VPS fleet, only increase a service if the new reservations fit
       // and the isolated trial improves the measured SLA. No unbounded scale-out.
       if (s.pricing.vps) {
-        for (let attempt = 0; attempt < 4 && !s.slaOk(); attempt++) {
+        for (let attempt = 0; attempt < 4 && (!s.slaOk() || !s.backgroundOk()); attempt++) {
           if (s.version !== version || s.locked || this.editor?.draft) break;
           const baseline = s.scalingProbe();
           const candidate = s.nodes.filter(n => n.kind !== "source" && n.kind !== "db" && s.isUp(n) && n.inst < n.max)
@@ -362,7 +384,7 @@ class Page {
             this.capacityRecommendation = { version: s.version, estimate: scaled.sizing() };
             break;
           }
-          if (!(trial.stableSla || trial.errorPct < baseline.errorPct || trial.errorPct === baseline.errorPct && trial.p99Ms < baseline.p99Ms)) break;
+          if (!(trial.stableSla || (!baseline.backgroundOk && trial.backgroundOk) || trial.errorPct < baseline.errorPct || trial.errorPct === baseline.errorPct && trial.p99Ms < baseline.p99Ms)) break;
           s.deploy({ pattern: "autoscale", target: candidate.id, value: candidate.inst + 1 });
           version = s.version;
           await this.settle(14);
@@ -371,9 +393,10 @@ class Page {
       await this.settle(s.preset === "ingest" ? 40 : 14);
       if (s.version !== version || this.editor?.draft) { result.textContent = "Auto-fix stopped because the topology changed."; return; }
       const after = this.metricsAfter();
-      if (!after.slaMet && needsCapacity) this.capacityRecommendation = { version: s.version, estimate: probe.sizing() };
+      if ((!after.slaMet || !s.backgroundOk()) && needsCapacity) this.capacityRecommendation = { version: s.version, estimate: probe.sizing() };
       result.textContent = `Auto-fix: p99 ${before.p99Ms} → ${after.p99Ms} ms · errors ${before.errorPct}% → ${after.errorPct}% · SLA ${after.slaMet ? "met" : "breached"}.` +
-        (!after.slaMet && this.capacityRecommendation?.version === s.version ? " The repair needs more server capacity. See the recommended configuration in Servers." : "");
+        (!s.backgroundOk() ? " Background work still needs attention." : "") +
+        ((!after.slaMet || !s.backgroundOk()) && this.capacityRecommendation?.version === s.version ? " The repair needs more server capacity. See the recommended configuration in Servers." : "");
     } finally {
       this.autoFixRunning = false;
     }
@@ -640,10 +663,11 @@ class Page {
       cell("Response time (p99)", k.p99 + " ms", k.p99 > sla.p99Ms, "Target: " + sla.p99Ms + " ms") +
       cell("Failed requests", k.err + "%", k.err > sla.errorBudgetPct, "Limit: " + sla.errorBudgetPct + "%");
     const status = document.querySelector("#test-status");
-    const statusText = this.editor?.draft ? "Draft open" : this.sim.locked ? "Locked" : this.autoFixRunning ? "Repairing..." : (this.ff > 0 || this.uiActionPending) ? "Settling..." : ok ? "Targets met" : "Targets breached";
+    const backgroundOk = this.sim.backgroundOk();
+    const statusText = this.editor?.draft ? "Draft open" : this.sim.locked ? "Locked" : this.autoFixRunning ? "Repairing..." : (this.ff > 0 || this.uiActionPending) ? "Settling..." : !ok ? "Targets breached" : !backgroundOk ? "Background work blocked" : "Targets met";
     if (status.textContent !== statusText) status.textContent = statusText;
     const settling = this.ff > 0 || !!this.uiActionPending || !!this.autoFixRunning;
-    status.classList.toggle("negative", !ok && !settling);
+    status.classList.toggle("negative", (!ok || !backgroundOk) && !settling);
     status.classList.toggle("pending", settling);
     if (this.lastKpis !== kpis) {
       this.dom.kpis.innerHTML = kpis;
@@ -730,12 +754,34 @@ class Page {
     let exportStatus = lockCheck.reason;
     if (this.sim.locked) exportStatus = "Blueprint exported. Reset to make changes.";
     else if (this.ff > 0 || this.autoFixRunning || this.uiActionPending) exportStatus = "Wait for the current test to finish.";
-    else if (lockCheck.ok) exportStatus = "Passed the required load test. Lock the design and download Markdown.";
-    else if (lockCheck.reason.startsWith("The design was never proven")) exportStatus = "Pass a load test of at least " + (this.sim.baseRps * 3).toLocaleString() + " requests/sec to export.";
+    else if (lockCheck.ok) exportStatus = "Ready to export. Hosting cost, placement, peak test and background work pass.";
+    else if (lockCheck.reason.startsWith("The design was never proven")) exportStatus = "Pass a load test of at least " + this.sim.requiredPeak().toLocaleString() + " requests/sec to export.";
     else if (lockCheck.reason.startsWith("The SLA is not met")) exportStatus = "Meet both performance targets before exporting.";
     else if (lockCheck.reason.startsWith("The SLA has not held")) exportStatus = "Wait for three simulated seconds of stable performance.";
     const exportText = document.querySelector("#export-status");
     if (exportText.textContent !== exportStatus) exportText.textContent = exportStatus;
+    const sizing = this.sim.sizing();
+    const readiness = [
+      sizing.budget.withinBudget ? "Budget ✓" : "Over budget",
+      placement.allPlaced ? "Placement ✓" : "Unplaced copies",
+      this.sim.peakSurvived >= this.sim.requiredPeak() ? "Peak ✓" : "Peak unproven",
+      ok ? "Request SLA ✓" : "Request SLA breached",
+      nodes.some(n => n.async || n.kind === "worker" || n.kind === "queue")
+        ? (this.sim.backgroundOk() ? "Background work ✓" : "Background work blocked") : "No background services",
+      this.sim.healthyDesign() ? "Services healthy" : "Degraded design",
+    ].join(" · ");
+    const readinessText = document.querySelector("#readiness-summary");
+    if (readinessText.textContent !== readiness) readinessText.textContent = readiness;
+    const riskText = document.querySelector("#failure-risk");
+    const risk = "At $" + sizing.totals.monthlyUsd.toFixed(2) + "/mo, " + (placement.count === 1
+      ? "one server outage stops all hosted services." : "server count alone does not guarantee failover.");
+    if (riskText.textContent !== risk) riskText.textContent = risk;
+    const report = this.riskReport?.sim === this.sim && this.riskReport.version === this.sim.version ? this.riskReport : null;
+    const riskResult = document.querySelector("#risk-result");
+    const riskSummary = report ? `${report.targetRps.toLocaleString()} RPS, 20 simulated seconds each. Baseline: ${report.baseline.p99Ms} ms / ${report.baseline.errorPct}% errors. `
+      + report.outages.map(o => `${o.target}: ${o.p99Ms} ms / ${o.errorPct}% errors; background ${o.backgroundOk ? "healthy" : "blocked"}; ${o.stableSla ? "pass" : "breach"}`).join(" · ") : "";
+    if (riskResult.textContent !== riskSummary) riskResult.textContent = riskSummary;
+    document.querySelector("#b-risk").disabled = !this.sim.healthyDesign() || !!this.editor?.draft || !!this.uiActionPending || !!this.autoFixRunning;
     document.querySelector("#b-lock").disabled = !lockCheck.ok || this.ff > 0 || !!this.autoFixRunning || !!this.uiActionPending;
     const events = this.sim.events.slice(-9).reverse();
     const key = JSON.stringify(events);

@@ -12,7 +12,7 @@ A browser-native microservice resilience simulator for the Open Agentic Web Chal
 - Isolated smaller-fleet trials with placement, simulated SLA, fixed bill and correlated VPS outage comparison before approval.
 - Traffic spikes, node failures, recovery, caching, circuit breakers, rate limits, replicas, autoscaling and retry backoff.
 - A deterministic no-key Auto-fix playbook and an optional BYOK assistant with three cooperating agents.
-- Version-checked blueprint locking after the current design has sustained at least three times baseline traffic within its SLA. Export includes Mermaid and descriptive YAML.
+- Version-checked blueprint locking after full placement, hosting budget, healthy services, cleared background queues and three stable simulated seconds at the required peak (the larger of preset peak and three times baseline, capped at 200,000 RPS). Export includes Mermaid, descriptive YAML, peak measurements and isolated failure trials.
 
 ## Architecture
 
@@ -47,6 +47,7 @@ The architect can construct or revise a topology from a natural-language descrip
 | `inject_chaos_spike` | Write | Change load or simulate a node or VPS failure/recovery |
 | `deploy_resilience_pattern` | Write | Apply a resilience change |
 | `apply_budget_plan` | Write | Compatibility action for earlier scaling plans; under fixed VPS billing, service reductions alone yield no hosting savings |
+| `apply_verified_repair_plan` | Write | Re-run and atomically apply the exact qualified repair trial at the current load, after approving its steps |
 | `configure_vps` | Write | Configure a version-checked, fixed-price VPS fleet and measure the resulting placement and SLA |
 | `rebalance_routing_weights` | Write | Shift database reads to replicas |
 | `lock_architecture_blueprint` | Irreversible | Freeze a qualified design and export it |
@@ -113,6 +114,10 @@ A topology supports one traffic source, up to 40 nodes and 120 connections, with
 
 The app opens with **Small web app (single VPS)**, a reverse proxy, web application and database on one 2-vCPU, 4-GiB RAM, 40-GiB disk VPS. The editable example price is USD 10/month, with a USD 30 budget and 20% OS/system reserve. These are illustrative planning inputs. Providers offer bundled resources in this size class, such as the [Hetzner CX22 announcement](https://www.hetzner.com/pressroom/new-cx-plans/) and [Amazon Lightsail plans](https://aws.amazon.com/lightsail/pricing/). Enter the actual provider quote and resource units for your deployment.
 
+For a budget-first exercise, set the hosting budget above the architecture picker. A manually set budget stays in effect when switching examples. Use the example budget button to restore the selected template's budget. **Small online shop ($8 budget)** models a lightweight, mostly read-oriented storefront with a reverse proxy, application and embedded SQLite on one illustrative $7 VPS (2 vCPU, 1 GiB RAM, 40 GiB disk, 20% reserve). It reserves 1.25 vCPU, 0.75 GiB RAM and 20 GiB disk, and assumes 100 normal / 300 peak RPS in short bursts, 2 average RPS across the month, 2 KB outbound per request and 500 RPS per application process. Replace the example throughput with a benchmark for the actual read/write mix; database locking, media transfer and storage I/O need separate measurements. The model predicts 35 ms p99 at normal load and 75 ms at peak, with 0% errors in both cases. The 20-second isolated outage comparison predicts 6000 ms and 100% errors if the only VPS fails at peak. The hosting estimate remains $7/month and leaves $1 under the budget. Backups, domain, taxes, transfer overages and inference are outside this hosting estimate.
+
+Compare the same shop with two otherwise identical VPSs using Edit all servers. The measured illustrative bill becomes $14/month, $6 over budget, with the same 75 ms peak p99 and 0% request errors. The placement splits the proxy and application across the hosts; either host failure still yields 100% errors. This experiment demonstrates the cost of extra servers without replicated services or database failover. Durable job completion and data consistency require separate testing.
+
 | Service | vCPU per copy | RAM (GiB) | Disk (GiB) |
 | --- | ---: | ---: | ---: |
 | Reverse proxy | 0.15 | 0.25 | 1 |
@@ -134,7 +139,7 @@ At the 650 RPS simulated peak, the default small app measured p99 123 ms and 0% 
 
 For an explicitly rented multi-VPS fleet, **Compare hosting costs > Test lower-cost options** runs a separate 20-second simulation with one fewer VPS, checks complete placement, stable SLA and positive bill savings, and compares a VPS-1 outage. In the verified two-to-one trial, the monthly example bill fell from USD 20 to USD 10. The one-host outage resulted in 100% errors. **Apply tested VPS reduction** re-tests the exact proposal at the current version before committing. The architect can propose `configure_vps` with `requireSavings: true` and runtime-owned approval. Reducing service counts alone frees reservations without reducing the VPS bill. The legacy combined scaling action remains registered for compatibility.
 
-The locked blueprint includes the selected technology, per-copy allocations, host prices and resource totals, pinning, OS reserve, available capacity, traffic assumptions, budget and availability alongside the diagram and YAML. Manual planning edits and agent changes are local to the browser.
+The locked blueprint includes the selected technology, per-copy allocations, host prices and resource totals, pinning, OS reserve, available capacity, traffic assumptions, budget, stable peak evidence and isolated outage results alongside the diagram and YAML. Compare peak outage risk before locking to check each online VPS and whole worker service at the required peak for 20 simulated seconds. A single-host design can be eligible for export when it meets healthy-operation requirements, with its measured outage exposure included in the file. The request SLA and background-work health are reported separately, so asynchronous job failure cannot qualify a blueprint just because HTTP requests still succeed. Agent repair actions that increase unplaced copies are refused before changing the live topology. When the existing Auto-fix playbook qualifies in a 20-second isolated trial, the architect can delegate the exact plan and the resilience advisor can apply it in a single browser-approved action. The action rechecks version, steps, placement, budget, request SLA and background work before atomically applying the trial state. Manual planning edits and agent changes are local to the browser.
 
 ### Reuse the planning model
 
@@ -154,7 +159,7 @@ Technology names describe illustrative architecture choices. Product names and t
 
 ### AI configuration
 
-Open AI model settings, choose a browser-compatible provider/router, enter your credential and select a tool-capable model. Save and start. Gemini 3.1 Flash Lite (`models/gemini-3.1-flash-lite`) was successfully tested with `https://generativelanguage.googleapis.com/v1beta/openai`. Provider availability, pricing, quotas and CORS depend on the provider. The simulator works independently of inference. Use the settings panel to remove saved credentials and profiles after testing.
+Open AI model settings, choose a browser-compatible provider/router, enter your credential and select a tool-capable model. The Gemini picker appears for Google AI Studio and includes Pro, Flash and Flash-Lite options, with a custom model field in advanced settings. Save and start after switching. Gemini 3.1 Flash Lite (`models/gemini-3.1-flash-lite`) was successfully tested with `https://generativelanguage.googleapis.com/v1beta/openai`. The runtime also offers Groq, OpenAI, OpenRouter and Otari configuration, including Connect with Otari where supported. Sign in and approve the site key or provide your own provider credential. Provider availability, pricing, quotas, CORS and tool-calling compatibility depend on the provider and selected model. The simulator works independently of inference. Use the settings panel to remove saved credentials and profiles after testing.
 
 Example prompts:
 

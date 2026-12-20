@@ -203,6 +203,10 @@ button.danger {border-color:#80515e;background:#2d202d;color:#ffc8d1}
 .sizing-summary {grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px;margin-bottom:18px}
 .sizing-summary>div {background:#0b1422;border:1px solid var(--line);padding:12px;border-radius:9px}
 .sizing-summary strong {font-size:24px;color:var(--ink);font-weight:650;letter-spacing:-.03em;margin-top:4px}
+#quick-budget {display:flex;flex-wrap:wrap;align-items:flex-end;gap:8px;margin-bottom:12px}
+#quick-budget label {flex:1;min-width:90px}
+#quick-budget input {width:100%;min-width:0}
+#risk-result {overflow-wrap:anywhere}
 #sizing-budget {font-size:14px;letter-spacing:0}
 #vps-summary {font-size:12px;margin:0;color:#86efac}
 #vps-summary.placement-warning {color:var(--crit)}

@@ -45,6 +45,6 @@
     "version": 1,
     "module": "./site-actions.js",
     "bridge": "./bridge/action-bridge.html",
-    "agentTools": ["inspect_node_queue_depth", "read_sla_targets", "inject_chaos_spike", "deploy_resilience_pattern", "rebalance_routing_weights", "lock_architecture_blueprint", "replace_topology", "apply_budget_plan", "configure_vps"]
+    "agentTools": ["inspect_node_queue_depth", "read_sla_targets", "inject_chaos_spike", "deploy_resilience_pattern", "rebalance_routing_weights", "lock_architecture_blueprint", "replace_topology", "apply_budget_plan", "apply_verified_repair_plan", "configure_vps"]
   }
 }

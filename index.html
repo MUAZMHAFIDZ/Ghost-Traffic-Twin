@@ -36,6 +36,7 @@
         <p id="topology-hint">Follow requests through your services. Edit the diagram to change the design.</p>
       </div>
       <div class="architecture-controls">
+        <form id="quick-budget"><label>Hosting budget ($/month) <input name="budget" type="number" min="0" max="1000000000000" step="1" required></label><button type="submit">Set budget</button><button id="use-example-budget" type="button" hidden>Use example budget</button></form>
         <label class="template-label">Example architecture <select id="twin-preset"></select></label>
         <div class="btns" id="topology-start">
           <button id="edit-topology" class="primary">Edit topology</button>
@@ -272,7 +273,8 @@
         <p id="twin-comparison" role="status" hidden></p>
       </div>
       <div class="export-row">
-        <div><h3>Blueprint</h3><p id="export-status"></p></div>
+        <div><h3>Blueprint</h3><p id="export-status"></p><p id="readiness-summary" class="muted compact"></p>
+          <p id="failure-risk" class="muted compact"></p><button id="b-risk" type="button">Compare peak outage risk</button><p id="risk-result" role="status"></p></div>
         <button id="b-lock" class="lock" aria-describedby="export-status">Lock &amp; export</button>
       </div>
       <details id="simulation-settings"><summary>Advanced Settings</summary>
