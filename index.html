@@ -19,145 +19,28 @@
   </div>
   <span class="local-badge"><i></i> Browser simulation</span>
   <nav aria-label="Workspace">
-    <a href="#sizing">Deployment</a>
-    <a href="#simulation">Traffic test</a>
     <a href="#topology">Architecture</a>
+    <a href="#sizing">Servers</a>
+    <a href="#simulation">Traffic test</a>
     <a href="#assistant">AI architect</a>
   </nav>
 </header>
 
 <main>
-<section id="sizing" class="sizing" aria-labelledby="sizing-heading">
-  <div class="section-line">
-    <div><h2 id="sizing-heading">Deployment</h2><p class="muted compact">Plan the virtual servers that run your services.</p></div>
-    <span class="subtle-badge">Illustrative plan</span>
-  </div>
-  <label class="template-label">Architecture template <select id="twin-preset"></select></label>
-  <div class="sizing-summary">
-    <div><span>Monthly hosting estimate</span><strong id="sizing-monthly"></strong></div>
-    <div><span>Monthly budget</span><strong id="sizing-budget"></strong></div>
-  </div>
-  <div id="vps-placement">
-    <div class="section-line"><h3>Server placement</h3><p id="vps-summary" role="status"></p></div>
-    <p class="sizing-note compact">Service reservations and system overhead.</p>
-    <div class="resource-legend"><span><i></i> Services</span><span><i></i> System</span><span><i></i> Available</span></div>
-    <div id="vps-hosts" class="host-cards" tabindex="0" aria-label="Virtual server allocations"></div>
-    <p id="vps-unplaced" class="sizing-note" role="status"></p>
-  </div>
-  <details id="deployment-settings" class="advanced-settings">
-    <summary>Advanced Settings</summary>
-    <p class="sizing-note">Adjust the fleet, service reservations and estimated costs. Use measurements and provider quotes for your own deployment.</p>
-    <form id="vps-form">
-      <fieldset>
-        <legend>VPS fleet</legend>
-        <div class="sizing-fields" id="vps-fields"></div>
-        <button type="submit" class="primary">Apply deployment</button>
-      </fieldset>
-    </form>
-    <p id="sizing-resources" class="sizing-note"></p>
-  <details>
-    <summary>Individual VPS specifications</summary>
-    <p class="sizing-note">Override the fleet defaults for any host. Clear an override to use the fleet defaults again.</p>
-    <form id="vps-overrides"><fieldset>
-      <div class="sizing-scroll"><table class="sizing-table"><thead><tr><th>VPS</th><th>Custom specs</th><th>vCPU</th><th>RAM GiB</th><th>Disk GiB</th><th>OS reserve %</th><th>USD/mo</th></tr></thead><tbody id="vps-override-rows"></tbody></table></div>
-      <button type="submit">Apply host specifications</button>
-    </fieldset></form>
-  </details>
-  <details><summary>Service reservations &amp; placement</summary>
-  <form id="service-allocation">
-    <fieldset>
-      <legend>Service reservations per copy</legend>
-      <p class="sizing-note">Edit CPU, memory and disk for each service. Choose Auto or a specific VPS for each copy.</p>
-      <div class="sizing-scroll" tabindex="0" aria-label="Editable service allocations">
-        <table class="sizing-table"><thead><tr><th>Service</th><th>Copies</th><th>vCPU</th><th>RAM GiB</th><th>Disk GiB</th><th>Placement</th></tr></thead><tbody id="sizing-services"></tbody></table>
-      </div>
-      <div class="btns"><button type="submit">Apply reservations &amp; placement</button><button type="button" id="sizing-defaults">Reset service reservations</button></div>
-    </fieldset>
-  </form>
-  </details>
-  <details><summary>Traffic &amp; budget assumptions</summary>
-  <form id="sizing-pricing">
-    <fieldset>
-      <legend>Traffic &amp; budget assumptions</legend>
-      <div class="sizing-fields"></div>
-      <button type="submit">Apply assumptions</button>
-    </fieldset>
-  </form>
-  </details>
-  <p id="sizing-breakdown" class="sizing-note"></p>
-  <details><summary>Model assumptions</summary><ul id="sizing-assumptions" class="sizing-note"></ul></details>
-  </details>
-  <p id="vps-feedback" class="sizing-note" role="status"></p>
-  <details id="sizing-comparison" hidden>
-    <summary>Architecture comparison</summary>
-    <div class="sizing-scroll"><table class="sizing-table"><thead><tr><th>Metric</th><th>Before</th><th>Current</th></tr></thead><tbody></tbody></table></div>
-  </details>
-  <details class="sizing-tradeoff">
-    <summary>Compare hosting costs</summary>
-    <p class="sizing-note">When multiple VPSs are rented, test a smaller fleet at the same simulated workload, including a host outage comparison.</p>
-    <button id="sizing-test" type="button">Test lower-cost options</button>
-    <div id="sizing-trials" hidden>
-      <p id="vps-reduction" class="sizing-note"></p>
-      <button id="vps-reduction-apply" type="button" hidden>Apply tested VPS reduction</button>
-    </div>
-  </details>
-</section>
-  <section id="simulation" class="side" aria-labelledby="simulation-heading">
-    <div class="simulation-head">
-      <div><h2 id="simulation-heading">Traffic test</h2><p id="scenario-state">Normal traffic</p></div>
-      <span id="test-status" class="mode-pill" role="status">Running</span>
-    </div>
-    <p id="draft-metrics" hidden>Live metrics belong to the previous design until you run the draft.</p>
-    <div id="twin-kpis" class="kpis"></div>
-    <div class="chart-panel">
-      <div class="chart-caption"><span>Response time over time</span><span>Dashed line = target</span></div>
-      <canvas id="twin-spark" aria-label="p99 latency over time"></canvas>
-    </div>
-    <div class="controls">
-      <div class="section-line"><h3>Run a scenario</h3><button id="b-steady">Normal traffic</button></div>
-      <div class="scenario-buttons">
-        <button id="b-flash" class="primary"><strong>Peak traffic</strong><small id="peak-load"></small></button>
-        <button id="b-ddos"><strong>Double peak</strong><small id="surge-load"></small></button>
-        <button id="b-killcache" class="danger">Fail service</button>
-      </div>
-      <p id="action-feedback" role="status" class="feedback" hidden></p>
-      <div class="insight" id="bottleneck-panel">
-        <h3 id="bottleneck-heading">Bottleneck analysis</h3>
-        <p id="bottleneck-text"></p>
-      </div>
-      <div class="btns repair-actions">
-        <button id="b-fix" class="primary">Auto-fix bottleneck</button>
-        <a class="button-link" href="#assistant">Ask AI architect</a>
-      </div>
-      <p class="muted compact">Auto-fix tests a built-in repair plan. AI assistance requires a provider key.</p>
-      <p id="twin-comparison" role="status" hidden></p>
-      <div class="export-row">
-        <div><h3>Blueprint</h3><p id="export-status"></p></div>
-        <button id="b-lock" class="lock" aria-describedby="export-status">Lock &amp; export</button>
-      </div>
-      <details id="simulation-settings"><summary>Advanced Settings</summary>
-        <p class="muted">p99 is the response time within which 99% of measured requests complete.</p>
-        <div class="fields">
-          <label>Custom load (requests/sec) <input id="load-rps" required type="number" min="100" max="200000" step="1" value="200"></label>
-          <label>99th percentile target (ms) <input id="sla-p99" required type="number" min="20" max="5000" step="any"></label>
-          <label>Error limit (%) <input id="sla-err" required type="number" min="0.01" max="20" step="any"></label>
-        </div>
-      </details>
-      <button id="b-reset" class="reset-button">Reset simulation</button>
-      <details class="activity"><summary>Simulation activity <small id="activity-latest"></small></summary><ul id="twin-log" class="log" aria-live="polite"></ul></details>
-    </div>
-  </section>
-
   <section id="topology" class="stage" aria-label="Live topology">
     <div class="editor-toolbar">
       <div>
         <span id="topology-mode" class="mode-pill">Simulation running</span>
         <h2 id="topology-heading">Service architecture</h2>
+        <p id="template-description" class="muted compact"></p>
         <p id="topology-hint">Follow requests through your services. Edit the diagram to change the design.</p>
       </div>
-      <div class="btns" id="topology-start">
-        <button id="edit-topology" class="primary">Edit topology</button>
-        <button id="empty-topology">Blank canvas</button>
+      <div class="architecture-controls">
+        <label class="template-label">Example architecture <select id="twin-preset"></select></label>
+        <div class="btns" id="topology-start">
+          <button id="edit-topology" class="primary">Edit topology</button>
+          <button id="empty-topology">Blank canvas</button>
+        </div>
       </div>
     </div>
     <div id="editor-tools" hidden>
@@ -194,8 +77,9 @@
             <div id="editor-target" hidden><label>Connect to <select name="to"></select></label></div>
             <details id="editor-node-advanced"><summary>Advanced service settings</summary>
               <div id="editor-capacity" class="editor-fields">
-                <label>Capacity per instance (rps) <input name="cap" type="number" min="1" max="200000" step="any" required></label>
+                <label>Assumed RPS per instance <input name="cap" type="number" min="1" max="200000" step="any" required></label>
                 <label>Instances <input name="inst" type="number" min="1" max="24" required></label>
+                <p class="editor-muted">Use a benchmark or load test of one copy at its planned CPU, RAM and storage. Example capacities are illustrative.</p>
               </div>
               <div class="editor-fields">
                 <label>X position (0?1) <input name="x" type="number" min="0" max="1" step="any" required></label>
@@ -230,8 +114,179 @@
         </div>
       </form>
     </section>
-    <div class="legend"><i class="ok"></i>healthy <i class="warn"></i>saturating <i class="crit"></i>overloaded / dropping <i class="down"></i>down · red dots under a node = queue backlog</div>
+    <div class="legend"><i class="ok"></i>healthy <i class="warn"></i>near capacity <i class="crit"></i>overloaded <i class="down"></i>down · Each service shows running copies / desired copies, request load, and p99 latency.</div>
   </section>
+
+<section id="sizing" class="sizing" aria-labelledby="sizing-heading">
+  <div class="section-line">
+    <div><h2 id="sizing-heading">Servers</h2><p class="muted compact">See where each service runs and how much space is left.</p></div>
+    <span class="subtle-badge">Illustrative plan</span>
+  </div>
+  <div class="sizing-summary">
+    <div><span>Monthly hosting estimate</span><strong id="sizing-monthly"></strong></div>
+    <div><span>Monthly budget</span><strong id="sizing-budget"></strong></div>
+  </div>
+  <div id="vps-placement">
+    <div class="section-line"><p id="vps-summary" role="status"></p><div class="btns"><a class="button-link" href="#service-capacity-heading">Edit services</a><button id="edit-fleet" type="button">Edit all servers</button></div></div>
+    <div class="resource-legend"><span><i></i> Services</span><span><i></i> System</span><span><i></i> Available</span></div>
+    <div id="vps-hosts" class="host-cards" tabindex="0" aria-label="Virtual server allocations"></div>
+    <p id="vps-unplaced" class="sizing-note" role="status"></p>
+  </div>
+  <section class="service-capacity" aria-labelledby="service-capacity-heading">
+    <h3 id="service-capacity-heading">Service capacity</h3>
+    <p class="muted compact">RPS means requests per second. Set each copy's throughput using a benchmark or load test with the same workload and hardware. Example values are illustrative.</p>
+    <p class="sizing-note">Theoretical capacity assumes all configured copies run at full speed. Effective capacity uses copies that fit on online servers and are running, including any simulated slowdown. These are service-level estimates; the full traffic test checks queues, latency and errors across the topology.</p>
+    <div id="service-cards" class="service-cards"></div>
+  </section>
+  <dialog id="service-edit-dialog" class="host-edit-dialog" aria-labelledby="service-edit-title">
+    <form id="service-edit-form">
+      <fieldset>
+        <legend id="service-edit-title">Edit service</legend>
+        <div class="sizing-fields">
+          <label>Assumed RPS per instance<input name="cap" type="number" min="1" max="200000" step="any" required></label>
+          <label>Instances (copies)<input name="inst" type="number" min="1" max="24" step="1" required></label>
+          <label>vCPU per copy<input name="vcpu" type="number" min="0.01" max="256" step="any" required></label>
+          <label>RAM per copy (GiB)<input name="ramGiB" type="number" min="0.01" max="4096" step="any" required></label>
+          <label>Storage per copy (GiB)<input name="storageGiB" type="number" min="0" max="1000000" step="any" required></label>
+        </div>
+        <p class="sizing-note">Example: if one tested instance sustains 500 RPS within your latency and error targets, use 500. Three identical running instances give 1,500 theoretical RPS. If only two fit, effective capacity is 1,000 RPS before slowdown.</p>
+        <p class="sizing-note">vCPU reserves processing power, RAM reserves working memory and storage reserves disk space. These determine which copies fit. Changing hardware may change measured throughput; benchmark again before editing RPS. Database read replicas use a separate simulated read-routing boost and cannot replace a failed primary.</p>
+        <p id="service-edit-feedback" role="status"></p>
+        <div class="btns"><button type="submit" class="primary">Save service</button><button type="button" id="service-edit-cancel">Cancel</button></div>
+      </fieldset>
+    </form>
+  </dialog>
+  <section id="vps-recommendation" class="insight negative" hidden>
+    <h3>Recommended server configuration</h3>
+    <p id="vps-recommendation-text"></p>
+    <p class="sizing-note">Illustrative uniform fleet using service reservations and pins. <a href="https://aws.amazon.com/lightsail/pricing/" target="_blank" rel="noopener noreferrer">Lightsail Linux public IPv4 prices</a>, checked Dec 2026. Excludes tax, bandwidth overages and extras. Retest to establish simulated throughput and latency.</p>
+    <button type="button" id="recommendation-settings">Review server settings</button>
+  </section>
+  <details id="deployment-settings" class="advanced-settings">
+    <summary>Edit all servers &amp; settings</summary>
+    <form id="vps-form">
+      <fieldset>
+        <legend>Default server configuration</legend>
+        <p class="sizing-note">Used by servers without custom specifications. Changing server size affects available space for service copies.</p>
+        <div class="sizing-fields" id="vps-fields"></div>
+        <button type="submit" class="primary">Apply deployment</button>
+      </fieldset>
+    </form>
+    <p id="sizing-resources" class="sizing-note"></p>
+  <details><summary>Service reservations &amp; placement</summary>
+  <form id="service-allocation">
+    <fieldset>
+      <legend>Service reservations per copy</legend>
+      <p class="sizing-note">Edit CPU, memory and disk for each service. Choose Auto or a specific VPS for each copy.</p>
+      <div class="sizing-scroll" tabindex="0" aria-label="Editable service allocations">
+        <table class="sizing-table"><thead><tr><th>Service</th><th>Copies</th><th>vCPU</th><th>RAM GiB</th><th>Disk GiB</th><th>Placement</th></tr></thead><tbody id="sizing-services"></tbody></table>
+      </div>
+      <div class="btns"><button type="submit">Apply reservations &amp; placement</button><button type="button" id="sizing-defaults">Reset service reservations</button></div>
+    </fieldset>
+  </form>
+  </details>
+  <details><summary>Traffic &amp; budget assumptions</summary>
+  <form id="sizing-pricing">
+    <fieldset>
+      <legend>Traffic &amp; budget assumptions</legend>
+      <div class="sizing-fields"></div>
+      <button type="submit">Apply assumptions</button>
+    </fieldset>
+  </form>
+  </details>
+  <p id="sizing-breakdown" class="sizing-note"></p>
+  <details><summary>Model assumptions</summary><ul id="sizing-assumptions" class="sizing-note"></ul></details>
+  </details>
+  <dialog id="host-edit-dialog" aria-labelledby="host-edit-title" class="host-edit-dialog">
+    <form id="vps-overrides"><fieldset>
+      <legend id="host-edit-title">Edit server</legend>
+      <div class="sizing-fields" id="host-edit-fields"></div>
+      <div class="btns"><button type="submit" class="primary">Save server</button><button type="button" id="host-use-default">Use fleet defaults</button><button type="button" id="host-edit-cancel">Cancel</button></div>
+    </fieldset></form>
+  </dialog>
+  <p id="vps-feedback" class="sizing-note" role="status"></p>
+  <details id="sizing-comparison" hidden>
+    <summary>Architecture comparison</summary>
+    <div class="sizing-scroll"><table class="sizing-table"><thead><tr><th>Metric</th><th>Before</th><th>Current</th></tr></thead><tbody></tbody></table></div>
+  </details>
+  <details class="sizing-tradeoff">
+    <summary>Compare hosting costs</summary>
+    <p class="sizing-note">When multiple VPSs are rented, test a smaller fleet at the same simulated workload, including a host outage comparison.</p>
+    <button id="sizing-test" type="button">Test lower-cost options</button>
+    <div id="sizing-trials" hidden>
+      <p id="vps-reduction" class="sizing-note"></p>
+      <button id="vps-reduction-apply" type="button" hidden>Apply tested VPS reduction</button>
+    </div>
+  </details>
+</section>
+  <section id="simulation" class="side" aria-labelledby="simulation-heading">
+    <div class="simulation-head">
+      <div><h2 id="simulation-heading">Traffic test</h2><p id="scenario-state">Normal traffic</p></div>
+      <span id="test-status" class="mode-pill" role="status">Running</span>
+    </div>
+    <p id="draft-metrics" hidden>Live metrics belong to the previous design until you run the draft.</p>
+    <div class="scenario-buttons" aria-label="Traffic scenarios">
+      <button id="b-steady"><strong>Normal traffic</strong><small id="normal-load"></small></button>
+      <button id="b-flash" class="primary"><strong>Peak traffic</strong><small id="peak-load"></small></button>
+      <button id="b-ddos"><strong>Double peak</strong><small id="surge-load"></small></button>
+    </div>
+    <form id="custom-traffic" class="custom-traffic">
+      <label for="load-rps">Custom traffic (requests/sec)</label>
+      <input id="load-rps" required type="number" min="100" max="200000" step="1" value="200" aria-describedby="custom-traffic-range">
+      <button type="submit" id="b-custom">Run custom test</button>
+      <small id="custom-traffic-range">100–200,000 RPS</small>
+    </form>
+    <div id="twin-kpis" class="kpis"></div>
+    <div class="chart-panel">
+      <div class="chart-caption"><span>Response time over time</span><span>Dashed line = target</span></div>
+      <canvas id="twin-spark" aria-label="p99 latency over time"></canvas>
+    </div>
+    <div class="controls">
+      <p id="action-feedback" role="status" class="feedback" hidden></p>
+      <div class="workflow-block">
+        <h3>Failure test</h3>
+        <p class="muted compact">Test a server or service outage at the current traffic level. Restore failures to measure recovery.</p>
+        <label>Server to test <select id="failure-host"></select></label>
+        <button id="b-killhost" type="button">Fail server</button>
+        <details id="failure-tests"><summary>Test a service outage</summary>
+          <label>Service to test <select id="failure-service"></select></label>
+          <button id="b-killcache">Fail service</button>
+        </details>
+        <h4>Recovery</h4>
+        <p id="recovery-status" class="sizing-note" role="status"></p>
+        <button id="b-restore" type="button" hidden>Restore all failures</button>
+      </div>
+      <div class="insight" id="bottleneck-panel">
+        <h3 id="bottleneck-heading">Bottleneck analysis</h3>
+        <p id="bottleneck-text"></p>
+        <p id="bottleneck-action"></p>
+        <button id="b-edit-bottleneck" type="button" hidden>Edit affected service</button>
+      </div>
+      <div class="workflow-block">
+        <h3>Capacity optimization</h3>
+        <div class="btns repair-actions">
+        <button id="b-fix" class="primary">Auto-fix bottleneck</button>
+        <a class="button-link" href="#assistant">Ask AI architect</a>
+        </div>
+        <p class="muted compact">Improve throughput and latency using the current fleet. AI assistance requires a provider key.</p>
+        <p id="twin-comparison" role="status" hidden></p>
+      </div>
+      <div class="export-row">
+        <div><h3>Blueprint</h3><p id="export-status"></p></div>
+        <button id="b-lock" class="lock" aria-describedby="export-status">Lock &amp; export</button>
+      </div>
+      <details id="simulation-settings"><summary>Advanced Settings</summary>
+        <p class="muted">p99 is the response time within which 99% of measured requests complete.</p>
+        <div class="fields">
+          <label>99th percentile target (ms) <input id="sla-p99" required type="number" min="20" max="5000" step="any"></label>
+          <label>Error limit (%) <input id="sla-err" required type="number" min="0.01" max="20" step="any"></label>
+        </div>
+      </details>
+      <button id="b-reset" class="reset-button">Reset simulation</button>
+      <details class="activity"><summary>Simulation activity <small id="activity-latest"></small></summary><ul id="twin-log" class="log" aria-live="polite"></ul></details>
+    </div>
+  </section>
+
 </main>
 
 <section id="twin-lock" class="lockbox" hidden>

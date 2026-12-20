@@ -32,6 +32,7 @@ export const ASSUMPTIONS = [
   "Network bandwidth uses scenario offered RPS × outbound KB per external request × 8 / 1000. Monthly transfer uses average external RPS × payload KB × 3600 × hours / 1000000 (decimal GB).",
   "Outbound estimates assume one response per external request; internal transfers, replication, ingress, bandwidth overages, taxes, backups and AI inference are excluded.",
   "Whole copies must fit CPU, RAM and storage reservations. Auto placement spreads replicas where possible; pinned copies stay on their selected host. Host outages do not repack or promote database replicas.",
+  "RPS per instance is an editable benchmark or load-test assumption. Built-in values are illustrative. Hardware reservations determine placement; CPU utilization, memory pressure and disk I/O are not measured.",
 ];
 
 export function validatePricing(pricing) {
@@ -65,4 +66,39 @@ export function estimateSizing(nodes, pricing, failedHosts = [], offeredRps = 0)
     workload: { scenarioOfferedRps: offeredRps, averageExternalRps: pricing.averageRps, outboundKBPerRequest: pricing.payloadKB },
     budget: { targetUsd: pricing.budget, withinBudget: totals.monthlyUsd <= pricing.budget,
       remainingUsd: pricing.budget - totals.monthlyUsd } };
+}
+
+// AWS Lightsail Linux public IPv4 bundle list prices, checked December 2026.
+// Treat advertised memory/disk sizes as simulator reservation units for planning.
+const VPS_BUNDLES = [
+  [2, 1, 40, 7], [2, 2, 60, 12], [2, 4, 80, 24], [2, 8, 160, 44],
+  [4, 16, 320, 84], [8, 32, 640, 164], [16, 64, 1280, 384],
+  [32, 128, 1280, 884], [48, 192, 1280, 1324], [64, 256, 1280, 1764],
+  [2, 16, 160, 74], [4, 32, 320, 144], [8, 64, 640, 294],
+  [16, 128, 1280, 584], [32, 256, 1280, 1174],
+];
+
+export function recommendVps(estimate) {
+  const { services, totals, pricing } = estimate;
+  const reservePct = pricing.vps.reservePct;
+  const usable = 1 - reservePct / 100;
+  const pins = pricing.assignments || {};
+  const minHosts = Math.max(1, ...Object.entries(pins).filter(([key]) => {
+    const [id, copy] = key.split(":");
+    const service = services.find(row => row.id === id);
+    return service && Number(copy) <= service.instances + service.readReplicas;
+  }).map(([, host]) => Number(host.slice(4))));
+  let best = null;
+  for (const [vcpu, ramGiB, storageGiB, monthlyUsd] of VPS_BUNDLES) {
+    const spec = { vcpu, ramGiB, storageGiB, monthlyUsd, reservePct };
+    if (services.some(service => RESOURCE_KEYS.some(key => service.perCopy[key] > spec[key] * usable + 1e-9))) continue;
+    const lowerBound = Math.max(minHosts, ...RESOURCE_KEYS.map(key => Math.ceil(totals[key] / (spec[key] * usable) - 1e-9)));
+    for (let count = lowerBound; count <= 64 && (!best || count * monthlyUsd < best.totalUsd); count++) {
+      const vps = { ...spec, count };
+      if (!planPlacement(services, vps, [], pins).allPlaced) continue;
+      best = { vps, totalUsd: count * monthlyUsd };
+      break;
+    }
+  }
+  return best;
 }

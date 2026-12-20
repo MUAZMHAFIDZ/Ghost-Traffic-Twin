@@ -34,7 +34,7 @@ class SiteActions {
   static inspect() {
     return {
       name: "inspect_node_queue_depth",
-      description: "Read live node saturation, queues, capacity, errors, latency, scaling and end-to-end metrics. Set includeArchitecture for the full graph and includeSizing for per-service resource demand, pricing, VPS allocations and budget. Set evaluateSavings to test lower-cost plans on local copies, including a one-fewer-VPS trial with outage comparison in VPS mode. Changes nothing.",
+      description: "Read simulated request saturation, queues, per-instance RPS assumptions, theoretical and effective capacity (capacityRps), running copies, errors, latency and end-to-end metrics. Set includeArchitecture for the full graph and includeSizing for resource reservations, VPS placement, costs, budget and an isolated 20-second scale-out trial when applicable. Set evaluateSavings to test lower-cost plans on local copies, including a one-fewer-VPS trial with outage comparison. Changes nothing.",
       effect: "read",
       inputSchema: {
         type: "object", additionalProperties: false,
@@ -51,6 +51,7 @@ class SiteActions {
         if (args?.includeSizing || args?.evaluateSavings) {
           s.sizing = App.page.sim.sizing();
           s.sizingComparison = App.page.sizingComparison();
+          s.capacityTrial = App.page.sim.capacityTrial();
         }
         if (args?.evaluateSavings) s.savings = App.page.sim.savingsTrials();
         return s;
@@ -107,7 +108,7 @@ class SiteActions {
   static deploy() {
     return {
       name: "deploy_resilience_pattern",
-      description: "Apply one reversible resilience pattern: redis_cache (target database to insert an 85% hit cache on an incoming path, or target a dead cache to restart it), rate_limiter (target, max rps), circuit_breaker (target, stale fallback), read_replica (1–3 replicas), autoscale (target, desired instances capped at maxInstances), retry_backoff (damps retries). On success, result.after contains settled node and end-to-end metrics. Size limits and scaling from current arrivalRps and capacityRps; check result.ok.",
+      description: "Apply one reversible resilience pattern: redis_cache (target database to insert an 85% hit cache on an incoming path, or target a dead cache to restart it), rate_limiter (target, max rps), circuit_breaker (target, stale fallback), read_replica (1–3 replicas), autoscale (target, desired instances capped at maxInstances), retry_backoff (damps retries). On success, result.after contains settled node and end-to-end metrics. Size scaling from arrivalRps and capacityRpsPerInstance, check placement and effective capacityRps; check result.ok.",
       effect: "write",
       inputSchema: {
         type: "object", additionalProperties: false, required: ["pattern"],

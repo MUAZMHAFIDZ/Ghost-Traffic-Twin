@@ -1,6 +1,6 @@
 import { validateTopology } from "./topology.js";
-import { DEFAULT_PRICING, estimateSizing, validatePricing } from "./sizing.js";
-import { VPS_FIELDS, validateVps } from "./placement.js";
+import { DEFAULT_PRICING, estimateSizing, recommendVps, validatePricing } from "./sizing.js";
+import { DEFAULT_VPS, VPS_FIELDS, validateVps } from "./placement.js";
 
 // Ghost-Traffic-Twin: deterministic fluid queueing simulation of a microservice topology.
 // Pure logic, no DOM, so Node tests and the page share one set of rules.
@@ -8,6 +8,8 @@ import { VPS_FIELDS, validateVps } from "./placement.js";
 export const PRESETS = {
   small: {
     name: "Small web app (single VPS)", baseRps: 200, flashRps: 650,
+    description: "A reverse proxy, web app and database on one server.",
+    deployment: { vps: DEFAULT_VPS, budget: 30 },
     nodes: [
       { id: "users", label: "Users", kind: "source", x: 0.05, y: 0.5 },
       { id: "gateway", label: "Reverse proxy", kind: "gateway", technology: "NGINX", cap: 1000, inst: 1, base: 3, max: 4, x: 0.28, y: 0.5 },
@@ -15,18 +17,54 @@ export const PRESETS = {
       { id: "db", label: "Database", kind: "db", technology: "PostgreSQL", cap: 800, inst: 1, base: 6, max: 1, x: 0.83, y: 0.5 },
     ], edges: [["users", "gateway", 1], ["gateway", "app", 1], ["app", "db", 0.5]],
   },
+  static: {
+    name: "Static website", baseRps: 200, flashRps: 800,
+    description: "One web server delivers static pages directly to visitors.",
+    deployment: { vps: DEFAULT_VPS, budget: 30 },
+    nodes: [
+      { id: "users", label: "Visitors", kind: "source", x: 0.1, y: 0.5 },
+      { id: "gateway", label: "Static web server", kind: "gateway", technology: "NGINX", cap: 1600, inst: 1, base: 3, max: 4, x: 0.65, y: 0.5 },
+    ], edges: [["users", "gateway", 1]],
+  },
+  cached: {
+    name: "Web app with cache", baseRps: 400, flashRps: 1400,
+    description: "A cache absorbs repeat reads and reduces database traffic.",
+    deployment: { vps: { count: 1, vcpu: 4, ramGiB: 8, storageGiB: 80, reservePct: 20, monthlyUsd: 20 }, budget: 40 },
+    nodes: [
+      { id: "users", label: "Visitors", kind: "source", x: 0.05, y: 0.5 },
+      { id: "gateway", label: "Reverse proxy", kind: "gateway", technology: "NGINX", cap: 2500, inst: 1, base: 3, max: 4, x: 0.26, y: 0.5 },
+      { id: "app", label: "Web app", kind: "backend", technology: "Node.js / Express", cap: 2000, inst: 1, base: 10, max: 6, x: 0.48, y: 0.5 },
+      { id: "cache", label: "Read cache", kind: "cache", technology: "Redis", cap: 5000, inst: 1, base: 1.5, hit: 0.85, max: 4, x: 0.69, y: 0.5 },
+      { id: "db", label: "Database", kind: "db", technology: "PostgreSQL", cap: 800, inst: 1, base: 6, max: 1, x: 0.9, y: 0.5 },
+    ], edges: [["users", "gateway", 1], ["gateway", "app", 1], ["app", "cache", 0.8], ["cache", "db", 1]],
+  },
+  jobs: {
+    name: "Background job processing", baseRps: 200, flashRps: 800,
+    description: "An API accepts jobs and workers process them asynchronously through a queue.",
+    deployment: { vps: { count: 1, vcpu: 4, ramGiB: 8, storageGiB: 80, reservePct: 20, monthlyUsd: 20 }, budget: 40 },
+    nodes: [
+      { id: "users", label: "Clients", kind: "source", x: 0.05, y: 0.5 },
+      { id: "gateway", label: "Reverse proxy", kind: "gateway", technology: "NGINX", cap: 1800, inst: 1, base: 3, max: 4, x: 0.23, y: 0.5 },
+      { id: "app", label: "Job API", kind: "backend", technology: "Python / FastAPI", cap: 1500, inst: 1, base: 10, max: 4, x: 0.45, y: 0.5 },
+      { id: "queue", label: "Job queue", kind: "queue", technology: "RabbitMQ", cap: 3000, inst: 1, base: 3, max: 4, x: 0.65, y: 0.5 },
+      { id: "worker", label: "Job worker", kind: "worker", technology: "Python / Celery", cap: 400, inst: 2, base: 30, max: 8, x: 0.85, y: 0.5, async: true },
+      { id: "db", label: "Job results", kind: "db", technology: "PostgreSQL", cap: 700, inst: 1, base: 6, max: 1, x: 0.85, y: 0.85 },
+    ], edges: [["users", "gateway", 1], ["gateway", "app", 1], ["app", "queue", 0.5], ["queue", "worker", 1], ["worker", "db", 1]],
+  },
   ecommerce: {
     name: "E-commerce (flash sale)",
+    description: "A distributed storefront with authentication, catalog, checkout and order processing.",
+    deployment: { vps: { count: 3, vcpu: 8, ramGiB: 16, storageGiB: 160, reservePct: 20, monthlyUsd: 40 }, budget: 120 },
     baseRps: 2500,
     flashRps: 24000,
     nodes: [
       { id: "users", label: "Users", kind: "source", x: 0.035, y: 0.5 },
       { id: "gateway", label: "API Gateway", kind: "gateway", technology: "NGINX", cap: 4000, inst: 3, base: 4, max: 24, x: 0.21, y: 0.5 },
-      { id: "auth", label: "Auth Service", kind: "service", technology: "Java / Spring Boot", cap: 3000, inst: 3, base: 8, max: 24, x: 0.42, y: 0.14 },
+      { id: "auth", label: "Auth Service", kind: "auth", technology: "Java / Spring Boot", cap: 3000, inst: 3, base: 8, max: 24, x: 0.42, y: 0.14 },
       { id: "catalog", label: "Catalog Service", kind: "service", technology: "Go / Gin", cap: 2000, inst: 4, base: 15, max: 24, x: 0.42, y: 0.42 },
       { id: "checkout", label: "Checkout Service", kind: "service", technology: "Node.js / NestJS", cap: 400, inst: 4, base: 40, max: 24, x: 0.42, y: 0.74 },
       { id: "queue", label: "Order Queue (Kafka)", kind: "queue", technology: "Apache Kafka", cap: 40000, inst: 1, base: 3, max: 4, x: 0.58, y: 0.9 },
-      { id: "worker", label: "Order Worker", kind: "service", technology: "Python / Celery", cap: 600, inst: 3, base: 60, max: 12, x: 0.82, y: 0.9, async: true },
+      { id: "worker", label: "Order Worker", kind: "worker", technology: "Python / Celery", cap: 600, inst: 3, base: 60, max: 12, x: 0.82, y: 0.9, async: true },
       { id: "db", label: "Primary DB", kind: "db", technology: "PostgreSQL", cap: 5000, inst: 1, base: 6, max: 1, x: 0.88, y: 0.44 },
     ],
     edges: [
@@ -36,17 +74,19 @@ export const PRESETS = {
   },
   ingest: {
     name: "Telemetry ingest pipeline",
+    description: "Devices send events through an API and queue to background processors and a time-series database.",
+    deployment: { vps: { count: 3, vcpu: 8, ramGiB: 16, storageGiB: 160, reservePct: 20, monthlyUsd: 40 }, budget: 120 },
     baseRps: 4000,
-    flashRps: 30000,
+    flashRps: 12000,
     nodes: [
       { id: "users", label: "Devices", kind: "source", x: 0.05, y: 0.5 },
       { id: "gateway", label: "Ingest Gateway", kind: "gateway", technology: "Envoy", cap: 5000, inst: 3, base: 3, max: 24, x: 0.22, y: 0.5 },
-      { id: "auth", label: "Device Auth", kind: "service", technology: "Go / Gin", cap: 4000, inst: 3, base: 6, max: 24, x: 0.44, y: 0.18 },
+      { id: "auth", label: "Device Auth", kind: "auth", technology: "Go / Gin", cap: 4000, inst: 3, base: 6, max: 24, x: 0.44, y: 0.18 },
       { id: "catalog", label: "Config Service", kind: "service", technology: "Node.js / NestJS", cap: 2500, inst: 3, base: 12, max: 24, x: 0.44, y: 0.5 },
       { id: "checkout", label: "Ingest API", kind: "service", technology: "Go / Gin", cap: 900, inst: 4, base: 25, max: 24, x: 0.44, y: 0.82 },
       { id: "queue", label: "Event Stream", kind: "queue", technology: "Apache Kafka", cap: 60000, inst: 1, base: 3, max: 4, x: 0.59, y: 0.82 },
-      { id: "worker", label: "Stream Processor", kind: "service", technology: "Go", cap: 700, inst: 3, base: 50, max: 12, x: 0.82, y: 0.82, async: true },
-      { id: "db", label: "Timeseries DB", kind: "db", technology: "TimescaleDB", cap: 5000, inst: 1, base: 8, max: 1, x: 0.88, y: 0.42 },
+      { id: "worker", label: "Stream Processor", kind: "worker", technology: "Go", cap: 700, inst: 3, base: 50, max: 12, x: 0.82, y: 0.82, async: true },
+      { id: "db", label: "Timeseries DB", kind: "db", technology: "TimescaleDB", cap: 12000, inst: 1, base: 8, max: 1, x: 0.88, y: 0.42 },
     ],
     edges: [
       ["users", "gateway", 1], ["gateway", "auth", 1], ["gateway", "catalog", 0.4], ["gateway", "checkout", 0.5],
@@ -84,6 +124,29 @@ export class Sim {
     else this.version++;
     this.kpi.cost = this.sizing().totals.hourlyUsd;
     return true;
+  }
+
+  configureService({ expectedVersion, target, cap, instances, resources }) {
+    const node = this.node(target);
+    if (this.locked || this.version !== expectedVersion || !node || node.kind === "source"
+      || !Number.isFinite(cap) || cap < 1 || cap > 200000
+      || !Number.isInteger(instances) || instances < 1 || instances > 24) {
+      return { ok: false, reason: "Invalid or stale service settings. Reopen the editor." };
+    }
+    const assignments = { ...this.pricing.assignments };
+    for (const key of Object.keys(assignments)) {
+      if (key.startsWith(target + ":") && Number(key.split(":")[1]) > instances + node.replicas) delete assignments[key];
+    }
+    const pricing = { ...this.pricing, assignments, allocations: { ...this.pricing.allocations, [target]: resources } };
+    if (!validatePricing(pricing)) return { ok: false, reason: "Check the CPU, RAM and storage values." };
+    node.cap = cap;
+    node.inst = instances;
+    node.max = Math.max(node.max, instances);
+    this.setPricing(pricing);
+    this.peakSurvived = 0;
+    this.okStreak = this.stableOkStreak = 0;
+    this.log(`Service settings updated: ${node.label}, ${instances} copies at ${cap} RPS each`);
+    return { ok: true, version: this.version };
   }
 
   configureVps({ expectedVersion, vps, requireSavings = false }) {
@@ -155,8 +218,8 @@ export class Sim {
     if (!p) {
       throw new Error(`Unknown preset ${preset}`);
     }
-    if (this.preset && this.preset !== preset && preset !== "custom") {
-      this.pricing = { ...this.pricing, allocations: {}, assignments: {} };
+    if (this.preset !== preset && preset !== "custom") {
+      this.pricing = { ...structuredClone(DEFAULT_PRICING), ...structuredClone(p.deployment), allocations: {}, assignments: {}, hostOverrides: {} };
     } else if (preset === "custom") {
       const retained = new Set(p.nodes.filter(n => this.node(n.id)?.kind === n.kind).map(n => n.id));
       this.pricing = { ...this.pricing,
@@ -238,6 +301,7 @@ export class Sim {
 
   // ---- capacity ------------------------------------------------------------------
   availableCopies(n) {
+    if (!n.up) return { instances: 0, readReplicas: 0 };
     return (this.pricing.vps && this.sizing().placement.availability[n.id]) || { instances: n.inst, readReplicas: n.replicas };
   }
 
@@ -246,15 +310,41 @@ export class Sim {
   }
 
   capacity(n) {
-    if (!this.isUp(n)) {
-      return 0;
-    }
     const { instances, readReplicas } = this.availableCopies(n);
-    let cap = (n.cap * instances) / n.slow;
+    return this.capacityForCopies(n, instances, readReplicas) / n.slow;
+  }
+
+  capacityForCopies(n, instances, readReplicas) {
+    let cap = n.cap * instances;
     if (n.kind === "db" && readReplicas > 0) {
       cap *= 1 + readReplicas * 0.9 * Math.min(1, this.replicaPct / 70);
     }
     return cap;
+  }
+
+  theoreticalCapacity(n) {
+    return this.capacityForCopies(n, n.inst, n.replicas || 0);
+  }
+
+  // A bounded, read-only trial of the busiest service at the current target load.
+  capacityTrial() {
+    const estimate = this.sizing();
+    if (!estimate.placement.allPlaced) return { reason: "unplaced copies", uniformFleetEstimate: recommendVps(estimate) };
+    if (this.failedHosts.length || this.nodes.some(n => !n.up || n.slow > 1)) return { reason: "active failure or degradation" };
+    const node = this.nodes.filter(n => n.kind !== "source").sort((a, b) => b.util - a.util)[0];
+    if (!node || node.kind === "db" || node.util <= 0.75) return null;
+    const required = Math.ceil(node.lam / (node.cap * 0.75));
+    const desired = Math.min(node.max, required);
+    if (desired <= node.inst) return null;
+    const changes = [{ target: node.id, instances: desired }];
+    const projectedNodes = this.nodes.map(n => n.id === node.id ? { ...n, inst: desired } : n);
+    const projected = estimateSizing(projectedNodes, this.pricing, [], this.targetRps);
+    return { target: node.id, currentInstances: node.inst, proposedInstances: desired,
+      requiredInstancesAtTargetUtilization: required, maxInstances: node.max, targetUtilizationPct: 75,
+      targetRps: this.targetRps, simulatedSeconds: 20,
+      result: this.scalingProbe(changes), unplacedCopies: projected.placement.unplaced.length,
+      unplaced: projected.placement.unplaced.map(({ serviceId, copy }) => ({ serviceId, copy })),
+      uniformFleetEstimate: projected.placement.allPlaced ? null : recommendVps(projected) };
   }
 
   effHit(n) {
@@ -441,7 +531,9 @@ export class Sim {
   readQueueDepth(only) {
     const nodes = this.nodes.filter((n) => n.kind !== "source" && (!only || only.includes(n.id))).map((n) => ({
       id: n.id, label: n.label, kind: n.kind, technology: n.technology, status: this.status(n), up: this.isUp(n),
-      ...(this.pricing.vps ? { availableCopies: this.availableCopies(n) } : {}),
+      availableCopies: this.availableCopies(n), capacityRpsPerInstance: n.cap,
+      theoreticalCapacityRps: Math.round(this.theoreticalCapacity(n)), slowdownFactor: n.slow,
+      ...(n.kind === "db" ? { replicaReadPct: this.replicaPct } : {}),
       instances: n.inst, maxInstances: n.max, utilizationPct: Math.round(n.util * 100),
       queueDepth: Math.round(n.q), arrivalRps: Math.round(n.lam), capacityRps: Math.round(this.capacity(n)),
       errorPct: +(n.own * 100).toFixed(1), p99Ms: Math.round(n.p99),
@@ -451,8 +543,10 @@ export class Sim {
     nodes.sort((a, b) => b.utilizationPct - a.utilizationPct);
     return {
       topology: this.presetName, simTimeSec: +this.t.toFixed(1), scenario: this.scenario, offeredRps: Math.round(this.rps),
+      retryAmplification: +(1 + Math.min(this.retries * this.clientFail, this.retries)).toFixed(2),
       endToEnd: { p99Ms: this.kpi.p99, errorPct: this.kpi.err, goodRps: this.kpi.good, slaMet: this.slaOk() },
       bottleneck: nodes[0] ? nodes[0].id : null, nodes, version: this.version,
+      capacityAssumptions: "RPS per instance is an editable workload assumption; examples are illustrative. Theoretical capacity assumes all configured copies run at full speed. capacityRps is effective simulated capacity from running copies and slowdown. Database read replicas use an illustrative read-routing boost, with no primary promotion. CPU/RAM/storage determine placement, not measured utilization or throughput.",
       ...(this.pricing.vps ? { hosts: this.sizing().placement.hosts.map(({ id, up }) => ({ id, up })), unplacedCopies: this.sizing().placement.unplaced.length } : {}),
       edges: this.edges.map((e) => `${e.from}->${e.to}`),
     };
@@ -545,7 +639,7 @@ export class Sim {
         p99: 3, S: 1, P: 0, limit: null, replicas: 0, hit: 0.85, cb: null, cbTimer: 0, cbUntil: 0, cbFrac: 0, inflow: 0, inflowRaw: 0, bad: 0,
       };
       this.nodes.push(cache);
-      this.edges.splice(this.edges.indexOf(into), 1, { from: from.id, to: id, w: this.preset === "custom" ? into.w : 1, flow: 0 }, { from: id, to: to.id, w: this.preset === "custom" ? 1 : into.w, flow: 0 });
+      this.edges.splice(this.edges.indexOf(into), 1, { from: from.id, to: id, w: into.w, flow: 0 }, { from: id, to: to.id, w: 1, flow: 0 });
       this.log(`DEPLOY: Redis cache inserted between ${from.label} and ${to.label} (85% hit rate)`, "ok");
       res = { ok: true, note: "Cache inserted on the database path with an 85% hit rate." };
     } else if (pattern === "rate_limiter") {

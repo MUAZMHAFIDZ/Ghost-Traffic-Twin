@@ -155,7 +155,7 @@ main:has(.drafting){grid-template-columns:minmax(0,1fr)}
   #twin-canvas.editing{height:380px}
 }
 .sizing fieldset{margin-top:14px}
-#sizing-services input,#vps-override-rows input[type=number]{width:84px}
+#sizing-services input{width:84px}
 .copy-placement{display:flex;flex-wrap:wrap;gap:6px;min-width:130px;max-width:320px}
 .copy-placement label{display:flex;align-items:center;gap:3px;font-size:12px}
 #vps-hosts small{display:block;color:var(--mute);font-size:11px}
@@ -179,7 +179,7 @@ main {display:grid;grid-template-columns:minmax(0, .9fr) minmax(0, 1.1fr);gap:16
 main > *,#assistant {min-width:0;scroll-margin-top:16px}
 #sizing {grid-column:1;margin:0}
 #simulation {grid-column:2}
-#topology {grid-column:1/-1}
+#topology {grid-column:1/-1;grid-row:1}
 .stage,.sizing,.side,.assistant {background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:20px}
 .stage {min-height:0}
 h2,.sizing h2 {font-size:20px;letter-spacing:-.025em;margin:0}
@@ -191,6 +191,9 @@ p {margin:8px 0}
 .simulation-head p {margin:4px 0 0}
 .template-label {margin:15px 0 12px;gap:5px}
 .template-label select {width:100%;font-size:14px;padding:9px 10px}
+#topology .template-label {margin:0 0 7px;max-width:440px}
+.architecture-controls {width:min(100%,380px)}
+#template-description {margin-top:4px}
 select,input,textarea {background:#0b1422;border-color:var(--line)}
 button,.button-link {background:#1b2a3d;color:var(--ink);border:1px solid #34465f;padding:9px 12px;border-radius:7px;line-height:1.35;font-weight:550;font-size:13px;min-height:36px}
 button.primary,button.lock,.button-link:hover {background:#166453;color:#f0fff9;border:1px solid #288574}
@@ -214,6 +217,7 @@ button.danger {border-color:#80515e;background:#2d202d;color:#ffc8d1}
 .host-heading,.resource-title {display:flex;align-items:center;gap:8px;justify-content:space-between}
 .host-heading {margin-bottom:14px}
 .host-heading strong {font-size:15px}
+.host-heading button {min-height:30px;padding:5px 8px;font-size:12px}
 .host-state {font-size:11px;color:#86efac;background:#17372e;padding:3px 7px;border-radius:4px}
 .offline .host-state {color:#fecdd3;background:#482833}
 .host-price {margin-left:auto;color:var(--mute);font-size:12px}
@@ -229,6 +233,21 @@ button.danger {border-color:#80515e;background:#2d202d;color:#ffc8d1}
 .host-services li {display:flex;align-items:baseline;justify-content:space-between;gap:6px 12px;flex-wrap:wrap;background:#152235;border-radius:5px;padding:6px 8px;overflow-wrap:anywhere}
 .host-services strong {font-size:12px;font-weight:600}
 .host-services small {font-size:11px;color:var(--mute)}
+.service-capacity {margin:18px 0}
+.service-capacity h3,.workflow-block h3 {font-size:15px;margin:0 0 6px}
+.service-cards {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:8px;margin-top:10px}
+.service-cards article {display:grid;grid-template-columns:minmax(0,1fr) auto;gap:5px 8px;align-items:center;padding:10px;background:#0b1422;border:1px solid var(--line);border-radius:8px}
+.service-cards strong {overflow-wrap:anywhere;font-size:13px}
+.service-cards button {min-height:32px;padding:4px 10px;font-size:12px}
+.service-cards p,.service-cards small {grid-column:1/-1;margin:0;overflow-wrap:anywhere}
+.service-cards p {font-size:13px}
+.service-cards small {font-size:11px;color:var(--mute)}
+.workflow-block {border:1px solid var(--line);border-radius:8px;background:#0b1422;padding:12px;margin:12px 0}
+.workflow-block label {margin:10px 0 6px}
+.workflow-block select {width:100%}
+.workflow-block details {margin:10px 0}
+#bottleneck-action {color:var(--ink);margin-top:8px}
+#vps-recommendation {margin-bottom:12px}
 #vps-unplaced:empty,#vps-feedback:empty {display:none}
 #vps-unplaced:not(:empty) {color:#fecdd3;background:#382331;border-radius:8px;padding:10px}
 .side {display:flex;flex-direction:column;gap:12px}
@@ -241,16 +260,22 @@ button.danger {border-color:#80515e;background:#2d202d;color:#ffc8d1}
 .kpi.bad b {color:var(--crit)}
 .mode-pill {white-space:nowrap;background:#17372e;color:#86efac}
 .mode-pill.negative {background:#482833;color:#fecdd3}
+.mode-pill.pending {background:#253a52;color:#c4dbf9}
 .chart-panel {background:#0b1422;border:1px solid var(--line);padding:9px 10px 4px;border-radius:9px}
 .chart-caption {display:flex;justify-content:space-between;gap:12px;color:var(--mute);font-size:11px}
 #twin-spark {height:65px}
 .controls {padding:0}
-.scenario-buttons {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:8px}
+.scenario-buttons {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:0}
 .scenario-buttons button {min-height:48px;text-align:left}
 .scenario-buttons small {display:block;font-size:10px;font-weight:400;color:inherit;opacity:.85}
+.custom-traffic {display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px 8px;align-items:center}
+.custom-traffic label,.custom-traffic small {grid-column:1/-1;margin:0}
+.custom-traffic input {width:100%;min-width:0;margin:0}
+.custom-traffic small {color:var(--mute);font-size:11px}
 .insight {margin-top:12px;padding:12px;background:#112b2e;border:1px solid #28524d;border-radius:8px}
 .insight.negative {background:#352632;border-color:#704555}
 .insight p,#export-status {color:var(--mute);font-size:12px;margin:4px 0 0;overflow-wrap:anywhere}
+.insight button {margin-top:8px}
 .repair-actions {margin:10px 0 5px}
 .export-row {display:flex;align-items:center;justify-content:space-between;gap:12px;border-top:1px solid var(--line);padding-top:12px;margin-top:12px}
 .export-row button {flex-shrink:0}
@@ -260,6 +285,8 @@ button.danger {border-color:#80515e;background:#2d202d;color:#ffc8d1}
 details>summary {cursor:pointer;font-size:13px;font-weight:600;color:var(--mute)}
 details[open]>summary {color:var(--ink)}
 .controls details {border-top:1px solid var(--line);margin-top:12px;padding-top:10px}
+#failure-tests label {max-width:360px;margin:9px 0}
+#failure-tests select {width:100%}
 .controls .fields {margin-bottom:8px}
 .reset-button {margin-top:10px}
 .log {padding:8px 0;max-height:200px;white-space:normal;overflow-wrap:anywhere}
@@ -269,7 +296,7 @@ details[open]>summary {color:var(--ink)}
 .editor-toolbar p {font-size:12px}
 .canvas-container {border:1px solid var(--line);border-radius:10px;background:#0b1422}
 #twin-canvas {height:500px}
-#twin-canvas[data-small=true]:not(.editing) {height:200px}
+#twin-canvas[data-small=true]:not(.editing) {height:160px}
 #twin-canvas.editing {height:450px}
 .legend {padding-top:8px}
 main:has(.drafting) {grid-template-columns:minmax(0,1fr)}
@@ -281,6 +308,19 @@ main:has(.drafting) #sizing,main:has(.drafting) #simulation {grid-column:1}
 #agent-app.ns-composed-app [data-ns-slot="chat"] {height:530px}
 dialog.assistant-review {max-width:min(520px,calc(100vw - 28px));max-height:90dvh;overflow:auto}
 dialog.assistant-review pre {white-space:pre-wrap;overflow-wrap:anywhere}
+.host-edit-dialog {width:min(480px,calc(100vw - 28px));max-height:90dvh;overflow:auto;background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:12px;padding:18px}
+.host-edit-dialog::backdrop {background:#060b14b8}
+.host-edit-dialog legend {font-size:18px;font-weight:650}
+.host-edit-dialog .sizing-fields {margin:12px 0}
+.select-search-wrap {display:flex;align-items:center;gap:6px;min-width:0;width:100%}
+.select-search-wrap select {min-width:0;flex:1}
+.select-search-trigger {flex:none;font-size:12px;padding:6px 9px}
+.select-search-dialog {width:min(420px,calc(100vw - 28px));max-height:85dvh;overflow:auto;background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:12px;padding:16px}
+.select-search-dialog::backdrop {background:#060b14b8}
+.select-search-dialog input {width:100%;margin-top:5px}
+.select-search-results {display:grid;gap:5px;max-height:45dvh;overflow:auto;margin:12px 0}
+.select-search-results button {text-align:left}
+.select-search-results button[aria-current=true] {border-color:var(--a1);color:var(--a1)}
 button:disabled {opacity:.5}
 [hidden] {display:none!important}
 @media(max-width:900px) {
@@ -296,8 +336,7 @@ button:disabled {opacity:.5}
   .top nav a {padding:7px 4px;font-size:12px}
   .local-badge {font-size:10px}
   .stage,.sizing,.side,.assistant {padding:13px;border-radius:10px}
-  .scenario-buttons {grid-template-columns:repeat(2,minmax(0,1fr))}
-  .scenario-buttons button:last-child {grid-column:1/-1}
+  .scenario-buttons {grid-template-columns:repeat(3,minmax(0,1fr))}
   .export-row {align-items:flex-start;flex-direction:column}
   .export-row button {width:100%}
   .fields {grid-template-columns:repeat(2,minmax(0,1fr))}

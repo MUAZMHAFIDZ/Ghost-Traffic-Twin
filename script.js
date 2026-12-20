@@ -4,6 +4,7 @@ import { Sim, PRESETS } from "./js/sim.js";
 import { TopologyEditor } from "./js/topology-editor.js";
 import { estimateSizing } from "./js/sizing.js";
 import { SizingPanel } from "./js/sizing-panel.js";
+import { enableSelectSearch } from "./js/select-search.js";
 
 const COLORS = { ok: "#22d3ee", warn: "#fbbf24", crit: "#fb7185", down: "#64748b", ink: "#e6edf7", mute: "#9cacc5", panel: "#0d1020" };
 
@@ -190,6 +191,10 @@ class Page {
     this.blueprintText = "";
     this.latestUiAction = null;
     this.uiActionPending = false;
+    this.failureTarget = null;
+    this.capacityRecommendation = null;
+    this.scalePreview = null;
+    this.scalePreviewKey = null;
     if (this.dom) {
       document.querySelector("#twin-comparison").hidden = true;
       document.querySelector("#action-feedback").hidden = true;
@@ -198,6 +203,7 @@ class Page {
 
   loadPreset(id) {
     this.sizingBefore = this.sizingSnapshot("Before template / reset");
+    this.sizingBefore.previousDeploymentPricing = this.sim.pricing;
     this.editor?.close();
     this.sim.load(id);
     this.clearVisualState();
@@ -238,10 +244,31 @@ class Page {
     on("#b-flash", () => this.runUiAction(() => this.injectChaos({ kind: "traffic_spike" }), "Peak traffic test applied."));
     on("#b-ddos", () => this.runUiAction(() => this.injectChaos({ kind: "traffic_spike", rps: Math.min(200000, this.sim.flashRps * 2) }), "Double-peak test applied."));
     on("#b-steady", () => this.runUiAction(() => this.injectChaos({ kind: "steady" }), "Normal traffic restored."));
+    on("#b-killhost", () => {
+      const target = $("#failure-host").value;
+      if (target) this.runUiAction(() => this.injectChaos({ kind: "kill_host", target }), "Server outage simulated. Restore failures to recover.");
+    });
+    on("#b-edit-bottleneck", () => this.sizingPanel.editService(this.bottleneckService));
     on("#b-killcache", () => {
-      const node = this.sim.nodes.find(n => n.kind === "cache") || this.sim.nodes.find(n => n.kind === "db");
+      const node = this.sim.node($("#failure-service").value);
       if (node) this.runUiAction(() => this.injectChaos({ kind: node.up ? "kill_node" : "restore_node", target: node.id }), node.up ? node.label + " failure simulated." : node.label + " restored.");
     });
+    $("#failure-service").addEventListener("change", event => {
+      this.failureTarget = event.target.value;
+      this.syncDom();
+    });
+    on("#b-restore", () => this.runUiAction(async () => {
+      const actions = [
+        ...this.sim.failedHosts.map(target => ({ kind: "restore_host", target })),
+        ...this.sim.nodes.filter(n => !n.up || n.slow > 1).map(n => ({ kind: "restore_node", target: n.id })),
+      ];
+      for (const action of actions) {
+        const result = await this.injectChaos(action);
+        if (!result.ok) return result;
+        if (this.sim.version !== result.version) return { ok: false, reason: "Recovery stopped because the design changed. Review the remaining failures." };
+      }
+      return { ok: true };
+    }, "Failures restored. Current traffic test continues."));
     on("#b-fix", () => this.autoFix());
     on("#b-lock", () => {
       const r = this.lockBlueprint();
@@ -253,14 +280,19 @@ class Page {
     this.dom.preset.innerHTML = Object.entries(PRESETS).map(([k, p]) => `<option value="${k}">${p.name}</option>`).join("");
     this.editor = new TopologyEditor(this);
     this.sizingPanel = new SizingPanel(this);
+    enableSelectSearch(document.querySelector("main"));
     this.dom.preset.addEventListener("change", (e) => this.loadPreset(e.target.value));
     for (const [selector, key] of [["#sla-p99", "p99Ms"], ["#sla-err", "errorBudgetPct"]]) {
       $(selector).addEventListener("change", event => {
         if (event.target.reportValidity()) this.sim.setSla({ [key]: Number(event.target.value) });
       });
     }
-    $("#load-rps").addEventListener("change", (e) => {
-      if (e.target.reportValidity()) this.runUiAction(() => this.injectChaos({ kind: "traffic_spike", rps: +e.target.value }), "Custom traffic applied.");
+    $("#custom-traffic").addEventListener("submit", (event) => {
+      event.preventDefault();
+      const rps = $("#load-rps").valueAsNumber;
+      if (!this.sim.locked && !this.editor?.draft && $("#load-rps").reportValidity()) {
+        this.runUiAction(() => this.injectChaos({ kind: "traffic_spike", rps }), "Custom traffic applied.");
+      }
     });
     window.addEventListener("resize", () => this.resize());
     this.canvasObserver = new IntersectionObserver(([entry]) => {
@@ -282,25 +314,29 @@ class Page {
     const s = this.sim;
     if (s.locked || this.editor?.draft || this.autoFixRunning) return;
     this.autoFixRunning = true;
+    this.capacityRecommendation = null;
     const before = this.metricsAfter();
     this.sizingBefore = this.sizingSnapshot("Before Auto-fix");
     const result = document.querySelector("#twin-comparison");
     result.hidden = false;
     result.textContent = "Running the deterministic resilience playbook…";
-    let steps = ["custom", "small"].includes(s.preset) ? [
+    let steps = !["ecommerce", "ingest"].includes(s.preset) ? [
       { pattern: "retry_backoff" },
+      ...s.nodes.filter(n => n.kind !== "source" && n.kind !== "db" && s.isUp(n) && n.util > 0.8 && n.inst < n.max)
+        .map(n => ({ pattern: "autoscale", target: n.id, value: Math.min(n.max, Math.max(n.inst + 1, Math.ceil(n.lam / (n.cap * 0.75)))) })),
     ] : [
       { pattern: "redis_cache" }, { pattern: "retry_backoff" },
       { pattern: "rate_limiter", target: "gateway", value: Math.round(s.targetRps * 1.3) },
       { pattern: "autoscale", target: "gateway", value: 9 }, { pattern: "autoscale", target: "auth", value: 10 },
       { pattern: "autoscale", target: "catalog", value: 10 }, { pattern: "autoscale", target: "checkout", value: 10 },
       { pattern: "autoscale", target: "worker", value: 12 },
-      { pattern: "circuit_breaker", target: "db" }, { pattern: "read_replica", value: 1 },
+      { pattern: "circuit_breaker", target: "db" }, ...(s.preset === "ecommerce" ? [{ pattern: "read_replica", value: 1 }] : []),
     ];
     if (s.slaOk() && s.sizing().placement.allPlaced) steps = [];
     const probe = Object.assign(Object.create(Sim.prototype), structuredClone(s));
     for (const step of steps) probe.deploy(step);
-    if (!probe.sizing().placement.allPlaced) steps = [{ pattern: "retry_backoff" }];
+    const needsCapacity = !probe.sizing().placement.allPlaced;
+    if (needsCapacity) steps = [{ pattern: "retry_backoff" }];
     try {
       let version = s.version;
       for (const st of steps) {
@@ -320,16 +356,24 @@ class Page {
             .sort((a, b) => b.util - a.util)[0];
           if (!candidate) break;
           const trial = s.scalingProbe([{ target: candidate.id, instances: candidate.inst + 1 }]);
-          if (!trial.allPlaced || !(trial.stableSla || trial.errorPct < baseline.errorPct || trial.errorPct === baseline.errorPct && trial.p99Ms < baseline.p99Ms)) break;
+          if (!trial.allPlaced) {
+            const scaled = Object.assign(Object.create(Sim.prototype), structuredClone(s));
+            scaled.deploy({ pattern: "autoscale", target: candidate.id, value: candidate.inst + 1 });
+            this.capacityRecommendation = { version: s.version, estimate: scaled.sizing() };
+            break;
+          }
+          if (!(trial.stableSla || trial.errorPct < baseline.errorPct || trial.errorPct === baseline.errorPct && trial.p99Ms < baseline.p99Ms)) break;
           s.deploy({ pattern: "autoscale", target: candidate.id, value: candidate.inst + 1 });
           version = s.version;
           await this.settle(14);
         }
       }
-      await this.settle(14);
+      await this.settle(s.preset === "ingest" ? 40 : 14);
       if (s.version !== version || this.editor?.draft) { result.textContent = "Auto-fix stopped because the topology changed."; return; }
       const after = this.metricsAfter();
-      result.textContent = `Auto-fix: p99 ${before.p99Ms} → ${after.p99Ms} ms · errors ${before.errorPct}% → ${after.errorPct}% · SLA ${after.slaMet ? "met" : "breached"}.`;
+      if (!after.slaMet && needsCapacity) this.capacityRecommendation = { version: s.version, estimate: probe.sizing() };
+      result.textContent = `Auto-fix: p99 ${before.p99Ms} → ${after.p99Ms} ms · errors ${before.errorPct}% → ${after.errorPct}% · SLA ${after.slaMet ? "met" : "breached"}.` +
+        (!after.slaMet && this.capacityRecommendation?.version === s.version ? " The repair needs more server capacity. See the recommended configuration in Servers." : "");
     } finally {
       this.autoFixRunning = false;
     }
@@ -340,36 +384,61 @@ class Page {
     const s = this.sim;
     if (s.custom && !this.dom.preset.querySelector('option[value="custom"]')) this.dom.preset.add(new Option("Custom topology", "custom"));
     this.dom.preset.value = s.preset;
-    const small = String(s.preset === "small");
+    const template = PRESETS[s.preset];
+    document.querySelector("#template-description").textContent = template
+      ? `${template.description} ${template.deployment.vps.count} example server${template.deployment.vps.count === 1 ? "" : "s"} · ${template.baseRps.toLocaleString()} normal / ${template.flashRps.toLocaleString()} peak requests/sec.`
+      : "Your custom service architecture and current server plan.";
+    const small = String(s.preset !== "custom" && s.nodes.length <= 5);
     if (this.dom.canvas.dataset.small !== small) {
       this.dom.canvas.dataset.small = small;
       this.resize();
     }
     const drafting = !!this.editor?.draft;
+    document.querySelector("#template-description").hidden = drafting;
+    document.querySelector("#topology-hint").hidden = !drafting;
     this.dom.preset.disabled = drafting;
     document.querySelector("#b-reset").disabled = drafting;
     document.querySelector("#topology-mode").textContent = drafting ? "Draft (not running)" : s.locked ? "Blueprint locked" : "Simulation running";
     document.querySelector("#edit-topology").disabled = s.locked;
     document.querySelector("#empty-topology").disabled = s.locked;
-    const chaosNode = s.nodes.find(n => n.kind === "cache") || s.nodes.find(n => n.kind === "db");
+    const services = s.nodes.filter(n => n.kind !== "source");
+    const hostSelect = document.querySelector("#failure-host");
+    const online = s.sizing().placement.hosts.filter(host => host.up);
+    const hostKey = JSON.stringify(online.map(host => host.id));
+    if (hostKey !== this.lastFailureHosts) {
+      this.lastFailureHosts = hostKey;
+      const selected = hostSelect.value;
+      hostSelect.replaceChildren(...online.map(host => new Option(host.id.toUpperCase(), host.id)));
+      if (online.some(host => host.id === selected)) hostSelect.value = selected;
+    }
+    const failureSelect = document.querySelector("#failure-service");
+    const failureOptions = JSON.stringify(services.map(n => [n.id, n.label]));
+    if (failureOptions !== this.lastFailureOptions) {
+      this.lastFailureOptions = failureOptions;
+      failureSelect.replaceChildren(...services.map(n => new Option(n.label, n.id)));
+    }
+    const chaosNode = services.find(n => n.id === this.failureTarget) || services.find(n => n.kind === "cache") || services.find(n => n.kind === "db") || services[0];
+    failureSelect.value = chaosNode?.id || "";
+    failureSelect.disabled = s.locked || drafting || !chaosNode;
     document.querySelector("#b-killcache").textContent = chaosNode ? `${chaosNode.up ? "Fail" : "Restore"} ${chaosNode.label}` : "Fail service";
-    document.querySelector("#b-killcache").disabled = s.locked || !s.nodes.some(n => n.kind === "db" || n.kind === "cache");
+    document.querySelector("#b-killcache").disabled = s.locked || !chaosNode;
     document.querySelector("#peak-load").textContent = s.flashRps.toLocaleString() + " requests/sec";
     document.querySelector("#surge-load").textContent = Math.min(200000, s.flashRps * 2).toLocaleString() + " requests/sec";
-    document.querySelector("#b-steady").textContent = "Normal / " + s.baseRps.toLocaleString() + "/s";
+    document.querySelector("#normal-load").textContent = s.baseRps.toLocaleString() + " requests/sec";
     if (!drafting) document.querySelector("#topology-heading").textContent = s.presetName;
     document.querySelector("#load-rps").value = s.targetRps;
     document.querySelector("#sla-p99").value = s.sla.p99Ms;
     document.querySelector("#sla-err").value = s.sla.errorBudgetPct;
     document.querySelector("#sla-p99").disabled = s.locked;
     document.querySelector("#sla-err").disabled = s.locked;
-    for (const id of ["b-flash", "b-ddos", "b-steady", "b-fix", "load-rps", "sla-p99", "sla-err"]) document.getElementById(id).disabled = s.locked || !!this.editor?.draft;
+    for (const id of ["b-flash", "b-ddos", "b-steady", "b-fix", "load-rps", "b-custom", "sla-p99", "sla-err"]) document.getElementById(id).disabled = s.locked || !!this.editor?.draft;
     document.querySelector("#b-lock").disabled = !this.checkLock().ok || this.ff > 0 || !!this.autoFixRunning || !!this.uiActionPending;
     if (this.editor?.draft) document.querySelector("#b-killcache").disabled = true;
     document.querySelector("#twin-lock").hidden = !s.locked;
     if (s.locked) {
       document.querySelector("#twin-lock pre").textContent = this.blueprintText;
     }
+    this.sizingPanel?.render();
   }
 
   resize() {
@@ -573,7 +642,9 @@ class Page {
     const status = document.querySelector("#test-status");
     const statusText = this.editor?.draft ? "Draft open" : this.sim.locked ? "Locked" : this.autoFixRunning ? "Repairing..." : (this.ff > 0 || this.uiActionPending) ? "Settling..." : ok ? "Targets met" : "Targets breached";
     if (status.textContent !== statusText) status.textContent = statusText;
-    status.classList.toggle("negative", !ok);
+    const settling = this.ff > 0 || !!this.uiActionPending || !!this.autoFixRunning;
+    status.classList.toggle("negative", !ok && !settling);
+    status.classList.toggle("pending", settling);
     if (this.lastKpis !== kpis) {
       this.dom.kpis.innerHTML = kpis;
       this.lastKpis = kpis;
@@ -587,13 +658,73 @@ class Page {
     const nodes = this.sim.nodes.filter(n => n.kind !== "source");
     const offline = nodes.filter(n => !this.sim.isUp(n));
     const busiest = nodes.reduce((a, b) => !a || b.util > a.util ? b : a, null);
+    const backgroundBacklog = nodes.filter(n => n.async && n.q > 1);
     const placement = this.sim.sizing().placement;
     let insight = "Services are handling the current load. Run a peak or failure test to find limits.";
-    if (!placement.allPlaced) insight = placement.unplaced.length + " service copies cannot fit. Adjust VPS capacity or service reservations in Deployment.";
-    else if (offline.length) insight = offline.map(n => n.label).join(", ") + " unavailable. Restore the failed server or service to recover.";
-    else if (busiest && (!ok || busiest.util > 0.8)) insight = busiest.label + " is the busiest service at " + Math.round(busiest.util * 100) + "% of simulated request capacity. " + (ok ? "Performance targets still hold." : "Try Auto-fix or ask the AI architect for a fitting repair.");
+    let action = "Try a higher traffic level to check spare throughput.";
+    let affected = null;
+    let scalePreview = null;
+    const failures = nodes.filter(n => !n.up || n.slow > 1);
+    const failedHosts = this.sim.failedHosts;
+    if (failedHosts.length || failures.length) {
+      const names = [...failedHosts.map(id => id.toUpperCase()), ...failures.map(n => n.label)];
+      insight = names.join(", ") + " failed or degraded." + (offline.length ? " " + offline.map(n => n.label).join(", ") + " unavailable." : " Some capacity may be lost.");
+      action = "Restore all failures first. Traffic stays at the selected test level so you can compare recovery.";
+    } else if (!placement.allPlaced) {
+      const copy = placement.unplaced[0];
+      const short = ["vcpu", "ramGiB", "storageGiB"].filter(key => placement.hosts.every(host => host.remaining[key] + 1e-9 < copy.demand[key]));
+      const labels = { vcpu: "CPU", ramGiB: "RAM", storageGiB: "storage" };
+      insight = `${placement.unplaced.length} service copies cannot fit. ${copy.label} #${copy.copy} needs ${copy.demand.vcpu} vCPU, ${copy.demand.ramGiB} GiB RAM and ${copy.demand.storageGiB} GiB storage. ${short.length ? "Insufficient free " + short.map(key => labels[key]).join(", ") + "." : "No eligible server has all required resources together; check pinned placement."}`;
+      action = "Review the recommended VPS configuration in Servers, or revise the service reservations and placement.";
+      affected = copy.serviceId;
+    } else if (ok && backgroundBacklog.length) {
+      affected = backgroundBacklog[0].id;
+      insight = backgroundBacklog[0].label + " has queued background work despite meeting the request targets.";
+      action = "Increase worker throughput or copies and retest until the queue clears.";
+    } else if (busiest && (!ok || busiest.util > 0.75)) {
+      affected = busiest.id;
+      const utilization = Math.round(busiest.util * 100);
+      insight = `${busiest.label} is busiest at ${utilization}% of simulated capacity (${Math.round(busiest.lam).toLocaleString()} incoming RPS / ${Math.round(this.sim.capacity(busiest)).toLocaleString()} available RPS).`;
+      if (busiest.kind === "db") action = "Review database throughput and query load. Consider caching reads or scaling database capacity; read replicas only help eligible reads.";
+      else {
+        const desired = Math.ceil(busiest.lam / (busiest.cap * 0.75));
+        action = desired > busiest.inst && desired <= 24
+          ? `Consider ${desired} copies of ${busiest.label} for a 75% request-capacity target. Check server placement, then retest or run Auto-fix.`
+          : "Review per-copy throughput, queues, retries and downstream latency. Retest after changing the affected service.";
+        if (!settling && desired > busiest.inst && desired <= 24) {
+          const key = `${this.sim.version}/${busiest.id}/${desired}`;
+          if (this.scalePreviewKey !== key) {
+            this.scalePreviewKey = key;
+            const nodes = this.sim.nodes.map(n => n.id === busiest.id ? { ...n, inst: desired } : n);
+            const estimate = estimateSizing(nodes, this.sim.pricing, [], this.sim.targetRps);
+            this.scalePreviewEstimate = estimate.placement.allPlaced ? null : estimate;
+          }
+          scalePreview = this.scalePreviewEstimate;
+          if (scalePreview) action += " The extra copies need more server space. Review the VPS recommendation.";
+        }
+      }
+    }
+    this.scalePreview = scalePreview ? { version: this.sim.version, estimate: scalePreview } : null;
     const insightText = document.querySelector("#bottleneck-text");
     if (insightText.textContent !== insight) insightText.textContent = insight;
+    const actionText = document.querySelector("#bottleneck-action");
+    if (actionText.textContent !== action) actionText.textContent = action;
+    this.bottleneckService = affected;
+    const edit = document.querySelector("#b-edit-bottleneck");
+    edit.hidden = !affected;
+    edit.disabled = this.sim.locked || !!this.editor?.draft || settling;
+    const restore = document.querySelector("#b-restore");
+    restore.hidden = !failedHosts.length && !failures.length;
+    restore.disabled = this.sim.locked || !!this.editor?.draft || settling;
+    const noChanges = this.sim.locked || !!this.editor?.draft || settling;
+    const failureHost = document.querySelector("#failure-host");
+    failureHost.disabled = noChanges || !failureHost.options.length;
+    document.querySelector("#b-killhost").disabled = failureHost.disabled;
+    document.querySelector("#b-killcache").disabled = noChanges || !nodes.length;
+    document.querySelector("#b-fix").disabled = noChanges || !restore.hidden;
+    const recoveryStatus = document.querySelector("#recovery-status");
+    const recoveryText = restore.hidden ? "No active failures." : `${failedHosts.length} server(s) offline · ${failures.length} service(s) failed or degraded.`;
+    if (recoveryStatus.textContent !== recoveryText) recoveryStatus.textContent = recoveryText;
     document.querySelector("#bottleneck-panel").classList.toggle("negative", !ok || !placement.allPlaced);
     const lockCheck = this.checkLock();
     let exportStatus = lockCheck.reason;

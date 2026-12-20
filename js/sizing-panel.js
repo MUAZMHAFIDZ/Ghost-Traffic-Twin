@@ -1,4 +1,4 @@
-import { PRICING_FIELDS, PROFILE_BOUNDS, RESOURCE_KEYS } from "./sizing.js";
+import { PRICING_FIELDS, PROFILE_BOUNDS, RESOURCE_KEYS, recommendVps } from "./sizing.js";
 import { VPS_FIELDS } from "./placement.js";
 
 const number = value => value.toLocaleString("en-US", { maximumFractionDigits: 3 });
@@ -41,8 +41,37 @@ export class SizingPanel {
     this.form = this.find("#sizing-pricing");
     this.servicesForm = this.find("#service-allocation");
     this.hostForm = this.find("#vps-overrides");
+    this.hostDialog = this.find("#host-edit-dialog");
+    this.serviceDialog = this.find("#service-edit-dialog");
+    this.serviceEditor = this.find("#service-edit-form");
+    this.find("#service-edit-cancel").addEventListener("click", () => this.serviceDialog.close());
+    this.find("#recommendation-settings").addEventListener("click", () => this.find("#edit-fleet").click());
+    this.serviceEditor.addEventListener("submit", event => {
+      event.preventDefault();
+      const sim = page.sim;
+      const before = page.sizingSnapshot("Before service change");
+      before.previousDeploymentPricing = sim.pricing;
+      const form = this.serviceEditor.elements;
+      const result = page.editor?.draft || page.autoFixRunning || this.vpsPending || page.uiActionPending
+        ? { ok: false, reason: "Finish the current simulation action first." }
+        : sim.configureService({ expectedVersion: this.editingService.version, target: this.editingService.id,
+          cap: Number(form.cap.value), instances: Number(form.inst.value),
+          resources: RESOURCE_KEYS.map(key => Number(form[key].value)) });
+      if (!result.ok) {
+        this.find("#service-edit-feedback").textContent = result.reason;
+        return;
+      }
+      page.sizingBefore = before;
+      this.serviceDialog.close();
+      page.runUiAction(async () => {
+        await page.settle(14);
+        return result;
+      }, "Service settings saved. Check placement and performance at the current load.");
+      page.syncDom();
+    });
     fields(this.vpsForm, "#vps-fields", VPS_FIELDS);
     fields(this.form, ".sizing-fields", PRICING_FIELDS);
+    fields(this.hostForm, "#host-edit-fields", hostSpecFields);
     this.vpsForm.addEventListener("submit", event => {
       event.preventDefault();
       const vps = Object.fromEntries(VPS_FIELDS.map(([key]) => [key, Number(this.vpsForm.elements[key].value)]));
@@ -67,14 +96,16 @@ export class SizingPanel {
     });
     this.hostForm.addEventListener("submit", event => {
       event.preventDefault();
-      const hostOverrides = {};
-      for (const host of page.sim.sizing().placement.hosts) {
-        if (this.hostForm.elements[`${host.id}-override`].checked) {
-          hostOverrides[host.id] = Object.fromEntries(hostSpecFields.map(([key]) =>
-            [key, Number(this.hostForm.elements[`${host.id}-${key}`].value)]));
-        }
-      }
-      this.applyPricing({ hostOverrides });
+      const spec = Object.fromEntries(hostSpecFields.map(([key]) => [key, Number(this.hostForm.elements[key].value)]));
+      this.saveHost(spec);
+    });
+    this.find("#host-use-default").addEventListener("click", () => this.saveHost());
+    this.find("#host-edit-cancel").addEventListener("click", () => this.hostDialog.close());
+    this.find("#edit-fleet").addEventListener("click", () => {
+      const settings = this.find("#deployment-settings");
+      settings.open = true;
+      settings.scrollIntoView({ block: "start" });
+      this.vpsForm.elements.count.focus({ preventScroll: true });
     });
     this.find("#sizing-defaults").addEventListener("click", () => {
       this.lastServiceKey = null;
@@ -89,6 +120,70 @@ export class SizingPanel {
         this.applyVps({ expectedVersion: this.trials.version, vps: this.trials.vpsReduction.vps, requireSavings: true });
       }
     });
+  }
+
+  editService(id) {
+    const sim = this.page.sim;
+    const service = sim.sizing().services.find(row => row.id === id);
+    if (!service || sim.locked || this.page.editor?.draft || this.page.autoFixRunning || this.page.uiActionPending || this.vpsPending) return;
+    this.editingService = { id, version: sim.version };
+    this.find("#service-edit-title").textContent = `Edit ${service.label}`;
+    this.find("#service-edit-feedback").textContent = "";
+    const form = this.serviceEditor.elements;
+    form.cap.value = service.capacityRpsPerInstance;
+    form.inst.value = service.instances;
+    for (const key of RESOURCE_KEYS) form[key].value = service.perCopy[key];
+    this.serviceDialog.showModal();
+  }
+
+  renderServiceCards(services) {
+    const sim = this.page.sim;
+    this.find("#service-cards").replaceChildren(...services.map(service => {
+      const node = sim.node(service.id);
+      const running = sim.availableCopies(node);
+      const card = document.createElement("article");
+      const title = document.createElement("strong");
+      title.textContent = service.label;
+      const edit = document.createElement("button");
+      edit.type = "button";
+      edit.textContent = "Edit";
+      edit.setAttribute("aria-label", `Edit service ${service.label}`);
+      edit.addEventListener("click", () => this.editService(service.id));
+      const throughput = document.createElement("p");
+      throughput.textContent = `${number(service.capacityRpsPerInstance)} RPS/copy · ${service.instances} ${service.instances === 1 ? "copy" : "copies"}${service.readReplicas ? ` + ${service.readReplicas} read replica${service.readReplicas === 1 ? "" : "s"}` : ""}`;
+      const capacity = document.createElement("p");
+      capacity.textContent = `Theoretical: ${number(sim.theoreticalCapacity(node))} RPS · Effective: ${number(sim.capacity(node))} RPS`;
+      const availability = document.createElement("small");
+      availability.textContent = `${running.instances}/${service.instances} instances running${service.readReplicas ? ` · ${running.readReplicas}/${service.readReplicas} read replicas running (simulated read boost)` : ""}${node.slow > 1 ? ` · ${node.slow}× slower` : ""}`;
+      const resources = document.createElement("small");
+      resources.textContent = `${number(service.perCopy.vcpu)} vCPU · ${number(service.perCopy.ramGiB)} GiB RAM · ${number(service.perCopy.storageGiB)} GiB storage / copy`;
+      card.append(title, edit, throughput, capacity, availability, resources);
+      return card;
+    }));
+  }
+
+  editHost(id) {
+    const sim = this.page.sim;
+    this.editingHost = { id, version: sim.version };
+    this.find("#host-edit-title").textContent = `Edit ${id.toUpperCase()}`;
+    const spec = { ...sim.pricing.vps, ...sim.pricing.hostOverrides?.[id] };
+    for (const [key] of hostSpecFields) this.hostForm.elements[key].value = spec[key];
+    this.find("#host-use-default").disabled = !sim.pricing.hostOverrides?.[id];
+    this.hostDialog.showModal();
+  }
+
+  saveHost(spec) {
+    this.hostDialog.close();
+    const sim = this.page.sim;
+    const { id, version } = this.editingHost;
+    if (sim.version !== version || sim.locked) {
+      this.find("#vps-feedback").textContent = "The deployment changed. Reopen the server editor and try again.";
+      return;
+    }
+    const hostOverrides = { ...sim.pricing.hostOverrides };
+    if (spec) hostOverrides[id] = spec;
+    else delete hostOverrides[id];
+    this.applyPricing({ hostOverrides });
   }
 
   applyPricing(changes) {
@@ -135,7 +230,7 @@ export class SizingPanel {
       this.lastPriceKey = priceKey;
       for (const [key] of PRICING_FIELDS) this.form.elements[key].value = sim.pricing[key];
     }
-    const controlsDisabled = sim.locked || !!this.page.editor?.draft || !!this.page.autoFixRunning || !!this.vpsPending;
+    const controlsDisabled = sim.locked || !!this.page.editor?.draft || !!this.page.autoFixRunning || !!this.vpsPending || !!this.page.uiActionPending;
     if (estimate !== this.lastEstimate) {
       this.lastEstimate = estimate;
       this.find("#sizing-monthly").textContent = usd(totals.monthlyUsd) + "/mo";
@@ -153,14 +248,39 @@ export class SizingPanel {
         this.lastServiceKey = serviceKey;
         this.renderServices(services, placement);
       }
-      const hostKey = JSON.stringify([sim.pricing.vps, sim.pricing.hostOverrides]);
-      if (hostKey !== this.lastHostKey) {
-        this.lastHostKey = hostKey;
-        this.renderHostOverrides(placement);
+      const capacityKey = JSON.stringify([serviceKey, services.map(service => {
+        const node = sim.node(service.id);
+        return [sim.availableCopies(node), sim.capacity(node), sim.theoreticalCapacity(node), node.slow];
+      })]);
+      if (capacityKey !== this.lastCapacityKey) {
+        this.lastCapacityKey = capacityKey;
+        this.renderServiceCards(services);
       }
     }
+    const proposed = this.page.capacityRecommendation?.version === sim.version
+      ? this.page.capacityRecommendation.estimate
+      : this.page.scalePreview?.version === sim.version ? this.page.scalePreview.estimate : null;
+    const recommendationEstimate = !placement.allPlaced ? estimate : proposed;
+    const recommendation = this.find("#vps-recommendation");
+    recommendation.hidden = !recommendationEstimate;
+    if (recommendationEstimate && this.lastRecommendationEstimate !== recommendationEstimate) {
+      this.lastRecommendationEstimate = recommendationEstimate;
+      const plan = recommendVps(recommendationEstimate);
+      const changed = recommendationEstimate.services.filter(service => {
+        const current = services.find(row => row.id === service.id);
+        return !current || current.instances !== service.instances || current.readReplicas !== service.readReplicas;
+      });
+      const proposedText = proposed && placement.allPlaced
+        ? "For proposed capacity (" + changed.map(service => `${service.label}: ${service.instances} ${service.instances === 1 ? "copy" : "copies"}${service.readReplicas ? ` + ${service.readReplicas} read replica${service.readReplicas === 1 ? "" : "s"}` : ""}`).join(", ") + "): " : "";
+      this.find("#vps-recommendation-text").textContent = plan
+        ? `${proposedText}${plan.vps.count} × ${plan.vps.vcpu} vCPU / ${plan.vps.ramGiB} GiB RAM / ${plan.vps.storageGiB} GiB storage, ${usd(plan.vps.monthlyUsd)} per VPS, ${usd(plan.totalUsd)}/mo total. ${plan.totalUsd > budget.targetUsd ? "Over" : "Within"} budget. All requested copies fit with ${plan.vps.reservePct}% system reserve in this placement trial. Use these fleet specs (including any custom server overrides), then retest traffic.`
+        : "No listed uniform fleet fits these reservations and pinned copies. Review pins, per-copy resource requirements or custom VPS sizes.";
+    }
+    this.find("#recommendation-settings").disabled = controlsDisabled;
     for (const fieldset of this.root.querySelectorAll("fieldset")) fieldset.disabled = controlsDisabled;
+    this.find("#edit-fleet").disabled = controlsDisabled;
     for (const button of this.find("#vps-hosts").querySelectorAll("button")) button.disabled = controlsDisabled;
+    for (const button of this.find("#service-cards").querySelectorAll("button")) button.disabled = controlsDisabled;
     const comparison = this.page.sizingComparison();
     const box = this.find("#sizing-comparison");
     box.hidden = !comparison;
@@ -218,21 +338,6 @@ export class SizingPanel {
     }));
   }
 
-  renderHostOverrides(placement) {
-    const overrides = this.page.sim.pricing.hostOverrides || {};
-    tableRows(this.find("#vps-override-rows"), placement.hosts.map(host => {
-      const checkbox = document.createElement("input");
-      Object.assign(checkbox, { type: "checkbox", name: `${host.id}-override`, checked: !!overrides[host.id] });
-      checkbox.setAttribute("aria-label", `Override ${host.id}`);
-      const spec = { ...this.page.sim.pricing.vps, ...overrides[host.id] };
-      const inputs = hostSpecFields.map(([key, , min, max, step]) => inputNumber(`${host.id}-${key}`, spec[key], min, max, step));
-      const toggle = () => { for (const input of inputs) input.disabled = !checkbox.checked; };
-      checkbox.addEventListener("change", toggle);
-      toggle();
-      return [host.id, checkbox, ...inputs];
-    }));
-  }
-
   renderPlacement(placement) {
     const { hosts, unplaced } = placement;
     const summary = this.find("#vps-summary");
@@ -277,7 +382,7 @@ export class SizingPanel {
           bar.append(segment);
         }
         const detail = document.createElement("small");
-        detail.textContent = number(host.used[key]) + " used, " + number(host.reserved[key]) + " system";
+        detail.textContent = number(host.used[key]) + " reserved for services, " + number(host.reserved[key]) + " system";
         resource.append(title, bar, detail);
         card.append(resource);
       }
@@ -311,11 +416,20 @@ export class SizingPanel {
       }
       const button = document.createElement("button");
       button.type = "button";
-      button.className = host.up ? "danger" : "primary";
-      button.textContent = host.up ? "Simulate VPS failure" : "Restore VPS";
+      button.className = host.up ? "" : "primary";
+      button.textContent = host.up ? "Test server outage" : "Restore server";
       button.setAttribute("aria-label", (host.up ? "Fail VPS " : "Restore VPS ") + host.id);
       button.addEventListener("click", () => this.page.runUiAction(() => this.page.injectChaos({ kind: host.up ? "kill_host" : "restore_host", target: host.id }), host.up ? "VPS failure simulated." : "VPS restored."));
-      card.append(serviceHeading, list, button);
+      const edit = document.createElement("button");
+      edit.type = "button";
+      edit.textContent = "Edit server";
+      edit.setAttribute("aria-label", `Edit server ${host.id}`);
+      edit.addEventListener("click", () => this.editHost(host.id));
+      const actions = document.createElement("div");
+      actions.className = "btns";
+      heading.append(edit);
+      actions.append(button);
+      card.append(serviceHeading, list, actions);
       return card;
     }));
     this.find("#vps-unplaced").textContent = unplaced.length
