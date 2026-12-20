@@ -140,7 +140,7 @@ export class Sim {
   configureService({ expectedVersion, target, cap, instances, resources }) {
     const node = this.node(target);
     if (this.locked || this.version !== expectedVersion || !node || node.kind === "source"
-      || !Number.isFinite(cap) || cap < 1 || cap > 200000
+      || (cap !== undefined && (!Number.isFinite(cap) || cap < 1 || cap > 200000))
       || !Number.isInteger(instances) || instances < 1 || instances > 24) {
       return { ok: false, reason: "Invalid or stale service settings. Reopen the editor." };
     }
@@ -150,14 +150,15 @@ export class Sim {
     }
     const pricing = { ...this.pricing, assignments, allocations: { ...this.pricing.allocations, [target]: resources } };
     if (!validatePricing(pricing)) return { ok: false, reason: "Check the CPU, RAM and storage values." };
-    node.cap = cap;
+    if (cap === undefined) delete node.cap;
+    else node.cap = cap;
     node.inst = instances;
     node.max = Math.max(node.max, instances);
     this.setPricing(pricing);
     this.peakSurvived = 0;
     this.peakEvidence = null;
     this.okStreak = this.stableOkStreak = 0;
-    this.log(`Service settings updated: ${node.label}, ${instances} copies at ${cap} RPS each`);
+    this.log(`Service settings updated: ${node.label}, ${instances} copies at ${this.capacityPerCopy(node)} modeled RPS each`);
     return { ok: true, version: this.version };
   }
 
@@ -322,7 +323,7 @@ export class Sim {
     return {
       name: this.presetName, baseRps: this.baseRps, flashRps: this.flashRps,
       nodes: this.nodes.map(({ id, label, kind, technology, x, y, cap, inst, base, max, hit, async }) =>
-        kind === "source" ? { id, label, kind, x, y } : { id, label, kind, technology, x, y, cap, inst, base, max, hit, async: !!async }),
+        kind === "source" ? { id, label, kind, x, y } : { id, label, kind, technology, x, y, ...(cap === undefined ? {} : { cap }), inst, base, max, hit, async: !!async }),
       edges: this.edges.map(({ from, to, w }) => ({ from, to, w })),
     };
   }
@@ -636,7 +637,7 @@ export class Sim {
   readQueueDepth(only) {
     const nodes = this.nodes.filter((n) => n.kind !== "source" && (!only || only.includes(n.id))).map((n) => ({
       id: n.id, label: n.label, kind: n.kind, technology: n.technology, status: this.status(n), up: this.isUp(n),
-      availableCopies: this.availableCopies(n), requestedRpsPerInstance: n.cap, capacityRpsPerInstance: this.capacityPerCopy(n),
+      availableCopies: this.availableCopies(n), requestedRpsPerInstance: n.cap ?? null, capacityRpsPerInstance: this.capacityPerCopy(n),
       capacityModel: this.sizing().services.find(service => service.id === n.id).capacityModel,
       theoreticalCapacityRps: Math.round(this.theoreticalCapacity(n)), slowdownFactor: n.slow,
       ...(n.kind === "db" ? { replicaReadPct: this.replicaPct } : {}),
@@ -653,7 +654,7 @@ export class Sim {
       retryAmplification: +(1 + Math.min(this.retries * this.clientFail, this.retries)).toFixed(2),
       endToEnd: { p99Ms: this.kpi.p99, errorPct: this.kpi.err, goodRps: this.kpi.good, slaMet: this.slaOk() },
       bottleneck: nodes[0] ? nodes[0].id : null, nodes, version: this.version,
-      capacityAssumptions: "Requested RPS is capped by illustrative CPU and RAM workload limits. capacityRpsPerInstance is modeled sustainable throughput for one copy; theoretical capacity assumes all configured copies run, and capacityRps accounts for placement, availability and slowdown. capacityModel exposes the limiting factor and assumptions. These are not measured hardware benchmarks. Database read replicas use an illustrative read-routing boost, with no primary promotion.",
+      capacityAssumptions: "Automatic RPS uses illustrative stack and role CPU/RAM limits. A configured workload ceiling can lower throughput; null requestedRpsPerInstance means automatic. capacityRpsPerInstance is modeled sustainable throughput for one copy; theoretical capacity assumes all configured copies run, and capacityRps accounts for placement, availability and slowdown. capacityModel exposes the selected profile, limiting factor and assumptions. These are not measured hardware benchmarks. Database read replicas use an illustrative read-routing boost, with no primary promotion.",
       ...(this.pricing.vps ? { hosts: this.sizing().placement.hosts.map(({ id, up }) => ({ id, up })), unplacedCopies: this.sizing().placement.unplaced.length } : {}),
       edges: this.edges.map((e) => `${e.from}->${e.to}`),
     };
@@ -732,6 +733,8 @@ export class Sim {
         if (!existing.up) { existing.up = true; existing.slow = 1; this.log(`${existing.label} restarted`); this.bump(); return { ok: true, note: "Cache node revived.", version: this.version }; }
         return { ok: false, reason: "A cache already exists; select a database to insert another." };
       }
+      const failedCache = this.edges.find(e => e.to === target && this.node(e.from).kind === "cache" && !this.node(e.from).up);
+      if (failedCache) return { ok: false, reason: `Restart the existing failed cache (${failedCache.from}) with redis_cache targeting its exact id before adding another cache to this database.`, field: "target" };
       const into = ["ecommerce", "ingest"].includes(this.preset) && !target
         ? this.edges.find(e => e.to === "db" && e.from === "catalog")
         : this.edges.find(e => this.node(e.to).kind === "db" && (!target || e.to === target) && this.node(e.from).kind !== "cache");
@@ -740,7 +743,7 @@ export class Sim {
       for (let i = 2; this.node(id); i++) id = "cache_" + i;
       const from = this.node(into.from), to = this.node(into.to);
       const cache = {
-        id, label: "Redis Cache", kind: "cache", technology: "Redis", cap: 60000, inst: 2, base: 1.5, max: 6,
+        id, label: "Redis Cache", kind: "cache", technology: "Redis", inst: 2, base: 1.5, max: 6,
         x: this.preset === "custom" ? (from.x + to.x) / 2 : 0.65,
         y: this.preset === "custom" ? (from.y + to.y) / 2 : 0.4,
         up: true, slow: 1, q: 0, lam: 0, served: 0, shed: 0, dropped: 0, own: 0, util: 0, lat: 1.5,
@@ -868,7 +871,7 @@ export class Sim {
       `source: ${JSON.stringify(this.nodes.find(n => n.kind === "source").id)}`,
       "services:",
       ...real.map((n) => [
-        `  - name: ${JSON.stringify(n.id)}`, `    label: ${JSON.stringify(n.label)}`, `    kind: ${n.kind}`, `    technology: ${JSON.stringify(n.technology ?? "Generic")}`, `    replicas: ${n.inst}`, `    requestedRpsPerReplica: ${n.cap}`, `    capacityRpsPerReplica: ${Math.round(this.capacityPerCopy(n))}`,
+        `  - name: ${JSON.stringify(n.id)}`, `    label: ${JSON.stringify(n.label)}`, `    kind: ${n.kind}`, `    technology: ${JSON.stringify(n.technology ?? "Generic")}`, `    replicas: ${n.inst}`, `    requestedRpsPerReplica: ${n.cap ?? "null"}`, `    capacityRpsPerReplica: ${Math.round(this.capacityPerCopy(n))}`,
         n.limit ? `    rateLimitRps: ${Math.round(n.limit)}` : null,
         n.cb ? "    circuitBreaker: { errorThreshold: 0.5, openSeconds: 4, fallback: stale }" : null,
         n.kind === "cache" ? `    expectedHitRatio: ${n.hit}` : null,

@@ -246,6 +246,7 @@ button.danger {border-color:#80515e;background:#2d202d;color:#ffc8d1}
 .service-cards p,.service-cards small {grid-column:1/-1;margin:0;overflow-wrap:anywhere}
 .service-cards p {font-size:13px}
 .service-cards small {font-size:11px;color:var(--mute)}
+.service-cards .capacity-warning,#service-capacity-preview.capacity-warning {color:var(--warn)}
 .workflow-block {border:1px solid var(--line);border-radius:8px;background:#0b1422;padding:12px;margin:12px 0}
 .workflow-block label {margin:10px 0 6px}
 .workflow-block select {width:100%}

@@ -73,7 +73,7 @@ export class SizingPanel {
       const result = page.editor?.draft || page.autoFixRunning || this.vpsPending || page.uiActionPending
         ? { ok: false, reason: "Finish the current simulation action first." }
         : sim.configureService({ expectedVersion: this.editingService.version, target: this.editingService.id,
-          cap: Number(form.cap.value), instances: Number(form.inst.value),
+          cap: form.capacityMode.value === "ceiling" ? Number(form.cap.value) : undefined, instances: Number(form.inst.value),
           resources: RESOURCE_KEYS.map(key => Number(form[key].value)) });
       if (!result.ok) {
         this.find("#service-edit-feedback").textContent = result.reason;
@@ -145,10 +145,11 @@ export class SizingPanel {
     const service = sim.sizing().services.find(row => row.id === id);
     if (!service || sim.locked || this.page.editor?.draft || this.page.autoFixRunning || this.page.uiActionPending || this.vpsPending) return;
     this.editingService = { id, version: sim.version };
-    this.find("#service-edit-title").textContent = `Edit ${service.label}`;
+    this.find("#service-edit-title").textContent = `Edit ${service.label} · ${service.technology}`;
     this.find("#service-edit-feedback").textContent = "";
     const form = this.serviceEditor.elements;
-    form.cap.value = service.requestedRpsPerInstance;
+    form.capacityMode.value = service.capacityModel.mode;
+    form.cap.value = service.requestedRpsPerInstance ?? (service.capacityRpsPerInstance || "");
     form.inst.value = service.instances;
     for (const key of RESOURCE_KEYS) form[key].value = service.perCopy[key];
     this.previewServiceCapacity();
@@ -158,15 +159,23 @@ export class SizingPanel {
   previewServiceCapacity() {
     const node = this.page.sim.node(this.editingService?.id);
     const output = this.find("#service-capacity-preview");
+    const form = this.serviceEditor.elements;
+    const limited = form.capacityMode.value === "ceiling";
+    this.find("#service-cap-limit").hidden = !limited;
+    form.cap.disabled = !limited;
+    form.cap.required = limited;
     if (!node || !this.serviceEditor.checkValidity()) {
+      output.classList.remove("capacity-warning");
       output.textContent = "Enter valid capacity and resource values to preview throughput.";
       return;
     }
-    const form = this.serviceEditor.elements;
     const resources = Object.fromEntries(RESOURCE_KEYS.map(key => [key, Number(form[key].value)]));
-    const model = capacityEstimate(node.kind, Number(form.cap.value), resources, node.base);
+    const model = capacityEstimate(node.kind, limited ? Number(form.cap.value) : undefined, resources, node.base, node.technology);
+    output.classList.toggle("capacity-warning", !model.modeledRps || (limited && model.requestedRps > model.resourceLimitRps));
     output.textContent = `Modeled capacity: ${number(model.modeledRps)} RPS/copy × ${form.inst.value} copies = ${number(model.modeledRps * Number(form.inst.value))} RPS before placement. CPU limit: ${number(model.cpuRps)}; RAM limit: ${number(model.memoryRps)} RPS/copy. Limiting factor: ${model.limitingFactor}. `;
-    output.textContent += `Assumes ${model.cpuMs} ms CPU/operation, ${model.residentGiB} GiB resident memory, ${model.inflightKiB} KiB per active operation for at least ${model.residenceMs} ms.`;
+    output.textContent += `Profile: ${model.workloadProfile}. Assumes ${model.cpuMs} ms CPU/operation, ${model.residentGiB} GiB resident memory, ${model.inflightKiB} KiB per active operation for at least ${model.residenceMs} ms.`;
+    if (limited && model.requestedRps > model.resourceLimitRps) output.textContent += " Configured ceiling exceeds resources; only the modeled capacity is simulated.";
+    if (!model.modeledRps) output.textContent += " Insufficient resources to run this service.";
   }
 
   renderServiceCards(services) {
@@ -184,8 +193,12 @@ export class SizingPanel {
       edit.addEventListener("click", () => this.editService(service.id));
       const throughput = document.createElement("p");
       throughput.textContent = `${number(service.capacityRpsPerInstance)} RPS/copy · ${service.instances} ${service.instances === 1 ? "copy" : "copies"}${service.readReplicas ? ` + ${service.readReplicas} read replica${service.readReplicas === 1 ? "" : "s"}` : ""}`;
-      if (service.capacityModel.limitingFactor !== "target") {
-        throughput.textContent += ` · Requested ${number(service.requestedRpsPerInstance)} RPS/copy; limited by ${service.capacityModel.limitingFactor}`;
+      const model = service.capacityModel;
+      const profile = document.createElement("small");
+      profile.textContent = `${service.technology} · ${model.mode === "automatic" ? "Automatic" : `Ceiling ${number(model.requestedRps)} RPS/copy`} · ${model.limitingFactor === "target" ? "Workload-limited" : `${model.limitingFactor}-limited`}`;
+      if (model.mode === "ceiling" && model.requestedRps > model.resourceLimitRps) {
+        profile.textContent += " (ceiling exceeds resources)";
+        profile.classList.add("capacity-warning");
       }
       const capacity = document.createElement("p");
       capacity.textContent = `Theoretical: ${number(sim.theoreticalCapacity(node))} RPS · Effective: ${number(sim.capacity(node))} RPS`;
@@ -193,7 +206,7 @@ export class SizingPanel {
       availability.textContent = `${running.instances}/${service.instances} instances running${service.readReplicas ? ` · ${running.readReplicas}/${service.readReplicas} read replicas running (simulated read boost)` : ""}${node.slow > 1 ? ` · ${node.slow}× slower` : ""}`;
       const resources = document.createElement("small");
       resources.textContent = `${number(service.perCopy.vcpu)} vCPU · ${number(service.perCopy.ramGiB)} GiB RAM · ${number(service.perCopy.storageGiB)} GiB storage / copy`;
-      card.append(title, edit, throughput, capacity, availability, resources);
+      card.append(title, edit, profile, throughput, capacity, availability, resources);
       return card;
     }));
   }

@@ -22,7 +22,7 @@ class SiteActions {
   static replaceTopology() {
     return {
       name: "replace_topology",
-      description: "Replace the local simulation with a complete architecture. Inspect first and pass the current version. Include exactly one source, 2-40 nodes with unique ids, normalized x/y, capacities and instances for services, optional technology/language/framework metadata, and weighted directed connections forming a connected acyclic graph. Resets simulation history and resilience state, retains SLA targets. Browser approval required.",
+      description: "Replace the local simulation with a complete architecture. Inspect first and pass the current version. Include exactly one source, 2-40 nodes with unique ids, normalized x/y, instances for services, optional stack names and workload RPS ceilings (omit cap for automatic resource-based capacity), and weighted directed connections forming a connected acyclic graph. Resets simulation history and resilience state, retains SLA targets. Browser approval required.",
       effect: "write",
       inputSchema: {
         type: "object", additionalProperties: false, required: ["expectedVersion", "topology"],
@@ -35,7 +35,7 @@ class SiteActions {
   static inspect() {
     return {
       name: "inspect_node_queue_depth",
-      description: "Read simulated request saturation, queues, requested per-instance RPS, modeled CPU/RAM capacity and limiting factor, theoretical and effective capacity (capacityRps), running copies, errors, latency and end-to-end metrics. Set includeArchitecture for the full graph and includeSizing for resource reservations, VPS placement, costs, budget and an isolated 20-second scale-out trial when applicable. Set evaluateSavings to test lower-cost plans on local copies, including a one-fewer-VPS trial with outage comparison. Changes nothing.",
+      description: "Read simulated request saturation, queues, optional per-instance RPS ceiling, automatic stack and role CPU/RAM capacity and limiting factor, theoretical and effective capacity (capacityRps), running copies, errors, latency and end-to-end metrics. Set includeArchitecture for the full graph and includeSizing for resource reservations, VPS placement, costs, budget and an isolated 20-second scale-out trial when applicable. Set evaluateSavings to test lower-cost plans on local copies, including a one-fewer-VPS trial with outage comparison. Changes nothing.",
       effect: "read",
       inputSchema: {
         type: "object", additionalProperties: false,
@@ -117,7 +117,7 @@ class SiteActions {
   static deploy() {
     return {
       name: "deploy_resilience_pattern",
-      description: "Apply one reversible resilience pattern: redis_cache (target database to insert an 85% hit cache on an incoming path, or target a dead cache to restart it), rate_limiter (target, max rps), circuit_breaker (target, stale fallback), read_replica (1–3 replicas), autoscale (target, desired instances capped at maxInstances), retry_backoff (damps retries). Repairs that increase unplaced copies are refused with projected placement and fleet estimate. On success, result.after contains settled metrics. Size scaling from arrivalRps and capacityRpsPerInstance after retry backoff; check result.ok, backgroundOk and interrupted.",
+      description: "Apply one reversible resilience pattern: redis_cache (target the exact existing failed cache id to restart it; target a database to insert an 85% hit cache only when it has no failed incoming cache), rate_limiter (target, max rps), circuit_breaker (target, stale fallback), read_replica (1–3 replicas), autoscale (target, desired instances capped at maxInstances), retry_backoff (damps retries). Repairs that increase unplaced copies are refused with projected placement and fleet estimate. On success, result.after contains settled metrics. Size scaling from arrivalRps and capacityRpsPerInstance after retry backoff; check result.ok, backgroundOk and interrupted.",
       effect: "write",
       inputSchema: {
         type: "object", additionalProperties: false, required: ["pattern"],

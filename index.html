@@ -72,15 +72,16 @@
             <div id="editor-technology">
               <label>Technology / language / framework <select name="technology"></select></label>
               <label id="editor-custom-tech" hidden>Custom technology <input name="customTechnology" maxlength="60" placeholder="e.g. Kotlin / Ktor"></label>
-              <p class="editor-muted">Choose a stack for the blueprint. Role-based CPU and RAM limits constrain requested capacity.</p>
+              <p class="editor-muted">The selected stack and service resources determine estimated throughput automatically.</p>
             </div>
             <div class="btns"><button type="button" id="editor-connect" class="primary">? Connect to?</button><button type="button" id="editor-delete" class="danger">Delete service</button></div>
             <div id="editor-target" hidden><label>Connect to <select name="to"></select></label></div>
             <details id="editor-node-advanced"><summary>Advanced service settings</summary>
               <div id="editor-capacity" class="editor-fields">
-                <label>Requested RPS per instance <input name="cap" type="number" min="1" max="200000" step="any" required></label>
+                <label>Throughput mode <select name="capacityMode"><option value="automatic">Automatic (stack + resources)</option><option value="ceiling">Custom workload ceiling</option></select></label>
+                <label id="editor-cap-limit" hidden>Optional RPS ceiling per copy <input name="cap" type="number" min="1" max="200000" step="any"></label>
                 <label>Instances <input name="inst" type="number" min="1" max="24" required></label>
-                <p class="editor-muted">Requested throughput is capped by the CPU and RAM model. Review the modeled limit in Service capacity after running the draft.</p>
+                <p class="editor-muted">Use a ceiling only for a known workload limit. Review the estimated capacity in Service capacity after running the draft.</p>
               </div>
               <div class="editor-fields">
                 <label>X position (0?1) <input name="x" type="number" min="0" max="1" step="any" required></label>
@@ -135,8 +136,8 @@
   </div>
   <section class="service-capacity" aria-labelledby="service-capacity-heading">
     <h3 id="service-capacity-heading">Service capacity</h3>
-    <p class="muted compact">RPS means requests per second. Set a requested throughput per copy; the model limits it to what the allocated CPU and RAM can support under illustrative workload assumptions.</p>
-    <p class="sizing-note">Theoretical capacity sums the resource-limited throughput of all configured copies. Effective capacity uses copies that fit on online servers and are running, including any simulated slowdown. These are service-level estimates; the full traffic test checks queues, latency and errors across the topology.</p>
+    <p class="muted compact">RPS means requests per second. Capacity is estimated from the service stack, allocated CPU and RAM. Edit resources or copies to increase capacity. Examples may include a workload ceiling.</p>
+    <p class="sizing-note">Theoretical capacity sums modeled throughput of configured copies. Effective capacity uses running copies on online servers, including slowdown. Green test status means the current traffic meets the targets. Run a peak test to verify the design at higher load.</p>
     <div id="service-cards" class="service-cards"></div>
   </section>
   <dialog id="service-edit-dialog" class="host-edit-dialog" aria-labelledby="service-edit-title">
@@ -144,14 +145,15 @@
       <fieldset>
         <legend id="service-edit-title">Edit service</legend>
         <div class="sizing-fields">
-          <label>Requested RPS per instance<input name="cap" type="number" min="1" max="200000" step="any" required></label>
+          <label>Throughput mode<select name="capacityMode"><option value="automatic">Automatic (stack + resources)</option><option value="ceiling">Configured workload ceiling</option></select></label>
+          <label id="service-cap-limit" hidden>Optional RPS ceiling per copy<input name="cap" type="number" min="1" max="200000" step="any"></label>
           <label>Instances (copies)<input name="inst" type="number" min="1" max="24" step="1" required></label>
           <label>vCPU per copy<input name="vcpu" type="number" min="0.01" max="256" step="any" required></label>
           <label>RAM per copy (GiB)<input name="ramGiB" type="number" min="0.01" max="4096" step="any" required></label>
           <label>Storage per copy (GiB)<input name="storageGiB" type="number" min="0" max="1000000" step="any" required></label>
         </div>
-        <p class="sizing-note">The model uses the smaller of requested RPS, CPU capacity and available working-memory capacity. Increase resources or reduce the target if the model reports a limit.</p>
-        <p class="sizing-note">Role-based estimates assume a lightweight workload. Storage affects placement; actual CPU time, memory, disk I/O and database performance require benchmarks. Database read replicas use a simulated read-routing boost and cannot replace a failed primary.</p>
+        <p class="sizing-note">Automatic throughput uses CPU and working-memory limits. An optional workload ceiling only reduces throughput. Use traffic controls to change the actual request load.</p>
+        <p class="sizing-note">Stack profiles are illustrative small-operation assumptions. Storage affects placement; actual performance requires workload benchmarks. Database read replicas use a simulated read-routing boost and cannot replace a failed primary.</p>
         <p class="sizing-note" id="service-capacity-preview" role="status"></p>
         <p id="service-edit-feedback" role="status"></p>
         <div class="btns"><button type="submit" class="primary">Save service</button><button type="button" id="service-edit-cancel">Cancel</button></div>

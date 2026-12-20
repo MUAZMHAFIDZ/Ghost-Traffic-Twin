@@ -1,4 +1,5 @@
 import { DEFAULT_VPS, planPlacement, systemReserve, validateVps } from "./placement.js";
+import { TECHNOLOGIES } from "./topology.js";
 
 export const DEFAULT_PRICING = Object.freeze({
   vps: DEFAULT_VPS, hours: 730, averageRps: 10, payloadKB: 2, budget: 30,
@@ -31,16 +32,46 @@ export const WORKLOAD_PROFILES = Object.freeze({
   queue: [0.01, 0.125, 8],
 });
 
-export function capacityEstimate(kind, requestedRps, perCopy, baseMs = 10) {
-  const [cpuMs, residentGiB, inflightKiB] = WORKLOAD_PROFILES[kind];
+// Hypothetical relative CPU work and resident memory for small operations.
+// These scenario assumptions are deliberately editable in code, not measured rankings.
+const STACK_FACTORS = Object.freeze({
+  "NGINX": [1, 1], "HAProxy": [0.8, 1], "Envoy": [1.15, 1.2],
+  "Kong": [1.5, 1.5], "Traefik": [1.2, 1.2],
+  "Node.js / Express": [1, 1], "Node.js / NestJS": [1, 1.2],
+  "Node.js / SQLite": [1.5, 1], "Node.js / BullMQ": [1, 1.2],
+  "Python / FastAPI": [1.25, 1], "Python / Django": [1.6, 1.5],
+  "Python / Celery": [1.25, 1], "Python / RQ": [1.25, 1],
+  "Go / Gin": [0.75, 0.8], "Go": [0.75, 0.8],
+  "Rust / Axum": [0.65, 0.8], "Rust / Tokio": [0.65, 0.8],
+  "Java / Spring Boot": [1.25, 2], "Keycloak": [1.5, 2],
+  "C# / ASP.NET Core": [0.9, 1.5], "C# / .NET Worker": [0.9, 1.5],
+  "PHP / Laravel": [1.5, 1.5], "PHP / Laravel Queue": [1.5, 1.5],
+  "Ory": [0.9, 1], "Auth.js": [1.1, 1],
+  "PostgreSQL": [1, 1], "MySQL": [1, 1], "MariaDB": [1, 1],
+  "MongoDB": [1.2, 1.25], "CockroachDB": [1.5, 1.5],
+  "ClickHouse": [0.9, 1.5], "TimescaleDB": [1, 1],
+  "Redis": [1, 1], "Valkey": [1, 1], "Memcached": [0.85, 0.8],
+  "Apache Kafka": [1, 1.5], "RabbitMQ": [1.2, 1],
+  "NATS JetStream": [0.8, 0.8], "Redis Streams": [1, 1], "Apache Pulsar": [1.3, 1.5],
+});
+
+export function capacityEstimate(kind, requestedRps, perCopy, baseMs = 10, technology = "Generic") {
+  const [roleCpuMs, roleResidentGiB, inflightKiB] = WORKLOAD_PROFILES[kind];
+  const knownStack = Object.hasOwn(STACK_FACTORS, technology)
+    && (TECHNOLOGIES[kind].includes(technology) || (kind === "backend" && technology === "Node.js / SQLite"));
+  const [cpuFactor, memoryFactor] = knownStack ? STACK_FACTORS[technology] : [1, 1];
+  const cpuMs = Number((roleCpuMs * cpuFactor).toFixed(6));
+  const residentGiB = Number((roleResidentGiB * memoryFactor).toFixed(6));
   // Allow at least 50 ms of active request buffering, including I/O.
   const residenceMs = Math.max(50, baseMs);
   const cpuRps = Math.floor(perCopy.vcpu * 1000 / cpuMs);
   const memoryRps = Math.floor(Math.max(0, perCopy.ramGiB - residentGiB) * 1048576 / inflightKiB * 1000 / residenceMs);
   const resourceLimitRps = Math.min(cpuRps, memoryRps);
-  return { requestedRps, cpuRps, memoryRps, resourceLimitRps,
-    modeledRps: Math.min(requestedRps, resourceLimitRps),
-    limitingFactor: requestedRps <= resourceLimitRps ? "target" : cpuRps <= memoryRps ? "CPU" : "RAM",
+  const ceiling = requestedRps ?? Infinity;
+  return { requestedRps: requestedRps ?? null, mode: requestedRps == null ? "automatic" : "ceiling",
+    workloadProfile: knownStack ? technology : "Generic role", cpuRps, memoryRps, resourceLimitRps,
+    modeledRps: Math.min(ceiling, resourceLimitRps),
+    limitingFactor: ceiling < resourceLimitRps ? "target" : cpuRps <= memoryRps ? "CPU" : "RAM",
     cpuMs, residentGiB, inflightKiB, residenceMs };
 }
 export const PROFILE_BOUNDS = [[0.01, 256], [0.01, 4096], [0, 1000000]];
@@ -52,7 +83,7 @@ export const PRICING_FIELDS = [
 ];
 
 export const ASSUMPTIONS = [
-  "Per-copy RPS is the minimum of requested throughput, CPU budget divided by assumed CPU time per operation, and RAM above resident memory divided by per-operation buffer size and residence time (at least 50 ms). Role profiles are illustrative, not hardware benchmarks.",
+  "Automatic per-copy RPS is the minimum of CPU and working-memory ceilings. An optional configured throughput ceiling can reduce this further. Role and stack profiles assume illustrative CPU work and resident memory, with generic role fallback for unknown stacks.",
   "CPU, RAM and disk reservations constrain placement. Model throughput uses CPU and RAM; disk I/O, dataset size, technology-specific performance and network limits require real workload measurements.",
   "The fixed bill sums all rented VPS prices, including idle and offline hosts. Each host reserves the greater of the chosen OS percentage and 0.1 vCPU, 0.2 GiB RAM and 1 GiB disk respectively.",
   "Network bandwidth uses scenario offered RPS × outbound KB per external request × 8 / 1000. Monthly transfer uses average external RPS × payload KB × 3600 × hours / 1000000 (decimal GB).",
@@ -77,9 +108,9 @@ export function estimateSizing(nodes, pricing, failedHosts = [], offeredRps = 0)
     const allocation = Object.hasOwn(pricing.allocations || {}, n.id) ? pricing.allocations[n.id] : PROFILES[n.kind];
     const copies = n.inst + (n.replicas || 0);
     const perCopy = Object.fromEntries(RESOURCE_KEYS.map((key, i) => [key, allocation[i]]));
-    const capacityModel = capacityEstimate(n.kind, n.cap, perCopy, n.base);
+    const capacityModel = capacityEstimate(n.kind, n.cap, perCopy, n.base, n.technology);
     return { id: n.id, label: n.label, kind: n.kind, technology: n.technology ?? "Generic",
-      requestedRpsPerInstance: n.cap, capacityRpsPerInstance: capacityModel.modeledRps, capacityModel,
+      requestedRpsPerInstance: capacityModel.requestedRps, capacityRpsPerInstance: capacityModel.modeledRps, capacityModel,
       instances: n.inst, readReplicas: n.replicas || 0, perCopy,
       ...Object.fromEntries(RESOURCE_KEYS.map(key => [key, perCopy[key] * copies])) };
   });

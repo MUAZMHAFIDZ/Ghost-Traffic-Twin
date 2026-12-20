@@ -24,8 +24,8 @@ export const topologySchema = {
       properties: {
         id: { ...text(40), description: "Unique id beginning with a letter, followed by letters, digits, underscores or hyphens." }, label: text(80),
         kind: { type: "string", enum: KINDS }, x: number(0, 1), y: number(0, 1),
-        technology: { ...text(60), description: "Optional technology, language or framework for a service (e.g. Redis, PostgreSQL, Node.js / NestJS, Python / Celery). Defaults to Generic. Metadata for planning, not a benchmark; capacity and sizing assumptions remain explicit." },
-        cap: { ...number(1, 200000), description: "Required for services: requested throughput in requests per second per instance, capped by the role-based CPU and RAM model." },
+        technology: { ...text(60), description: "Optional stack name used by the illustrative CPU/RAM workload profile. Unknown stacks use the generic role profile." },
+        cap: { ...number(1, 200000), description: "Optional per-copy workload or benchmark ceiling in RPS. Omit for automatic stack and resource-based throughput." },
         inst: { ...number(1, 24, "integer"), description: "Required for services: running instance count." },
         max: { ...number(1, 24, "integer"), description: "Optional maximum instances; defaults to 24 (database defaults to its instance count)." },
         base: { ...number(0.1, 1000), description: "Optional unloaded processing latency in milliseconds; omit for default 10 ms. Typical simulated values 1-60 ms." },
@@ -58,8 +58,8 @@ export function validateTopology(p) {
       const technology = n.technology ?? "Generic";
       if (!validText(technology) || technology.length > 60) return bad("Invalid technology for " + n.id);
       const { cap, inst, base = 10, max = n.kind === "db" ? inst : 24, hit = 0.85, async = n.kind === "worker" } = n;
-      if (!range(cap, 1, 200000) || !integer(inst, 1, 24) || !integer(max, inst, 24) || !range(base, 0.1, 1000) || !range(hit, 0, 0.99) || typeof async !== "boolean") return bad("Invalid capacity, instance count, latency or cache settings for " + n.id);
-      Object.assign(node, { technology, cap, inst, base, max, async, hit: n.kind === "cache" ? hit : 0 });
+      if ((cap !== undefined && !range(cap, 1, 200000)) || !integer(inst, 1, 24) || !integer(max, inst, 24) || !range(base, 0.1, 1000) || !range(hit, 0, 0.99) || typeof async !== "boolean") return bad("Invalid capacity, instance count, latency or cache settings for " + n.id);
+      Object.assign(node, { technology, ...(cap === undefined ? {} : { cap }), inst, base, max, async, hit: n.kind === "cache" ? hit : 0 });
     }
     nodes.push(node);
   }

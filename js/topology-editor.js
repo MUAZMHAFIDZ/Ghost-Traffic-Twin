@@ -137,7 +137,8 @@ export class TopologyEditor {
     $("editor-no-selection").hidden = !!(this.node || this.edge);
     if (this.node) {
       const n = this.node;
-      for (const [key, value] of Object.entries({ label: n.label, kind: n.kind, cap: n.cap ?? 2000, inst: n.inst ?? 1, x: n.x, y: n.y })) this.fields[key].value = value;
+      for (const [key, value] of Object.entries({ label: n.label, kind: n.kind, cap: n.cap ?? "", inst: n.inst ?? 1, x: n.x, y: n.y })) this.fields[key].value = value;
+      this.fields.capacityMode.value = n.cap === undefined ? "automatic" : "ceiling";
       this.describeNode();
     }
     if (this.edge) {
@@ -158,6 +159,7 @@ export class TopologyEditor {
     $("editor-node-title").textContent = TYPES[n.kind][0];
     $("editor-kind-description").textContent = TYPES[n.kind][1];
     $("editor-capacity").hidden = n.kind === "source";
+    this.updateCapacityMode();
     $("editor-technology").hidden = n.kind === "source";
     const options = ["Generic", ...TECHNOLOGIES[n.kind]];
     const technology = n.technology ?? "Generic";
@@ -166,6 +168,13 @@ export class TopologyEditor {
     this.fields.technology.value = custom ? "__custom__" : technology;
     $("editor-custom-tech").hidden = !custom || n.kind === "source";
     this.fields.customTechnology.value = custom ? technology : "";
+  }
+
+  updateCapacityMode() {
+    const limited = this.fields.capacityMode.value === "ceiling";
+    $("editor-cap-limit").hidden = !limited;
+    this.fields.cap.disabled = !limited;
+    this.fields.cap.required = limited;
   }
 
   selectNode(id) {
@@ -184,22 +193,35 @@ export class TopologyEditor {
     const key = field.name;
     if (["name", "baseline", "peak"].includes(key)) {
       this.draft[{ name: "name", baseline: "baseRps", peak: "flashRps" }[key]] = key === "name" ? field.value : field.valueAsNumber;
-    } else if (this.node && ["label", "kind", "technology", "customTechnology", "cap", "inst", "x", "y"].includes(key)) {
+    } else if (this.node && ["label", "kind", "technology", "customTechnology", "capacityMode", "cap", "inst", "x", "y"].includes(key)) {
       const n = this.node;
       if (key === "kind" && n.kind !== field.value) {
         n.kind = field.value;
         n.technology = "Generic";
+        delete n.cap;
         if (n.kind !== "source") {
-          Object.assign(n, { cap: n.cap ?? 2000, inst: n.inst ?? 1, base: n.base ?? 10, max: n.kind === "db" ? n.inst ?? 1 : n.max ?? 24, async: n.kind === "worker", hit: n.kind === "cache" ? 0.85 : 0 });
+          Object.assign(n, { inst: n.inst ?? 1, base: n.base ?? 10, max: n.kind === "db" ? n.inst ?? 1 : n.max ?? 24, async: n.kind === "worker", hit: n.kind === "cache" ? 0.85 : 0 });
         }
         this.refresh();
       } else if (key === "technology") {
         const custom = field.value === "__custom__";
         n.technology = custom ? "" : field.value;
+        delete n.cap;
+        this.fields.capacityMode.value = "automatic";
+        this.fields.cap.value = "";
+        this.updateCapacityMode();
         $("editor-custom-tech").hidden = !custom;
         this.fields.customTechnology.value = "";
       } else if (key === "customTechnology") {
         n.technology = field.value;
+        delete n.cap;
+        this.fields.capacityMode.value = "automatic";
+        this.fields.cap.value = "";
+        this.updateCapacityMode();
+      } else if (key === "capacityMode") {
+        if (field.value === "automatic") delete n.cap;
+        else n.cap = this.fields.cap.valueAsNumber;
+        this.updateCapacityMode();
       } else if (key === "label") {
         n.label = field.value;
         this.updateTool();
@@ -306,7 +328,7 @@ export class TopologyEditor {
     if (!kind || this.draft.nodes.length >= 40 || (kind === "source" && this.draft.nodes.some(n => n.kind === "source"))) return;
     let i = 1;
     while (this.draft.nodes.some(n => n.id === "node_" + i)) i++;
-    const n = { id: "node_" + i, label: TYPES[kind][0], kind, technology: "Generic", cap: 2000, inst: 1, base: 10, ...point };
+    const n = { id: "node_" + i, label: TYPES[kind][0], kind, technology: "Generic", inst: 1, base: 10, ...point };
     this.draft.nodes.push(n);
     this.selectNode(n.id);
   }
