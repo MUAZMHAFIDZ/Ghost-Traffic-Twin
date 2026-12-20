@@ -25,7 +25,7 @@ export const topologySchema = {
         id: { ...text(40), description: "Unique id beginning with a letter, followed by letters, digits, underscores or hyphens." }, label: text(80),
         kind: { type: "string", enum: KINDS }, x: number(0, 1), y: number(0, 1),
         technology: { ...text(60), description: "Optional technology, language or framework for a service (e.g. Redis, PostgreSQL, Node.js / NestJS, Python / Celery). Defaults to Generic. Metadata for planning, not a benchmark; capacity and sizing assumptions remain explicit." },
-        cap: { ...number(1, 200000), description: "Required for services: throughput capacity in requests per second per instance." },
+        cap: { ...number(1, 200000), description: "Required for services: requested throughput in requests per second per instance, capped by the role-based CPU and RAM model." },
         inst: { ...number(1, 24, "integer"), description: "Required for services: running instance count." },
         max: { ...number(1, 24, "integer"), description: "Optional maximum instances; defaults to 24 (database defaults to its instance count)." },
         base: { ...number(0.1, 1000), description: "Optional unloaded processing latency in milliseconds; omit for default 10 ms. Typical simulated values 1-60 ms." },

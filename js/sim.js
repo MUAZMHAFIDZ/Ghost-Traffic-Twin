@@ -180,7 +180,7 @@ export class Sim {
     const steps = !["ecommerce", "ingest"].includes(this.preset) ? [
       { pattern: "retry_backoff" },
       ...this.nodes.filter(n => n.kind !== "source" && n.kind !== "db" && this.isUp(n) && n.util > 0.8 && n.inst < n.max)
-        .map(n => ({ pattern: "autoscale", target: n.id, value: Math.min(n.max, Math.max(n.inst + 1, Math.ceil(n.lam / (n.cap * 0.75)))) })),
+        .map(n => ({ pattern: "autoscale", target: n.id, value: Math.min(n.max, Math.max(n.inst + 1, Math.ceil(n.lam / (this.capacityPerCopy(n) * 0.75)))) })),
     ] : [
       this.nodes.some(n => n.kind === "cache") ? { pattern: "redis_cache" } : { pattern: "redis_cache", target: "db" },
       { pattern: "retry_backoff" },
@@ -362,12 +362,16 @@ export class Sim {
 
   // ---- capacity ------------------------------------------------------------------
   availableCopies(n) {
-    if (!n.up) return { instances: 0, readReplicas: 0 };
+    if (!n.up || (n.kind !== "source" && !this.capacityPerCopy(n))) return { instances: 0, readReplicas: 0 };
     return (this.pricing.vps && this.sizing().placement.availability[n.id]) || { instances: n.inst, readReplicas: n.replicas };
   }
 
   isUp(n) {
     return n.up && (n.kind === "source" || this.availableCopies(n).instances > 0);
+  }
+
+  capacityPerCopy(n) {
+    return this.sizing().services.find(service => service.id === n.id)?.capacityRpsPerInstance ?? 0;
   }
 
   capacity(n) {
@@ -376,7 +380,7 @@ export class Sim {
   }
 
   capacityForCopies(n, instances, readReplicas) {
-    let cap = n.cap * instances;
+    let cap = this.capacityPerCopy(n) * instances;
     if (n.kind === "db" && readReplicas > 0) {
       cap *= 1 + readReplicas * 0.9 * Math.min(1, this.replicaPct / 70);
     }
@@ -394,7 +398,9 @@ export class Sim {
     if (this.failedHosts.length || this.nodes.some(n => !n.up || n.slow > 1)) return { reason: "active failure or degradation" };
     const node = this.nodes.filter(n => n.kind !== "source").sort((a, b) => b.util - a.util)[0];
     if (!node || node.kind === "db" || node.util <= 0.75) return null;
-    const required = Math.ceil(node.lam / (node.cap * 0.75));
+    const perCopy = this.capacityPerCopy(node);
+    if (!perCopy) return { reason: "insufficient per-copy resources", target: node.id };
+    const required = Math.ceil(node.lam / (perCopy * 0.75));
     const desired = Math.min(node.max, required);
     if (desired <= node.inst) return null;
     const changes = [{ target: node.id, instances: desired }];
@@ -580,7 +586,8 @@ export class Sim {
 
   healthyDesign() {
     return !this.failedHosts.length && this.nodes.every(n => n.up && n.slow === 1)
-      && this.sizing().placement?.allPlaced !== false;
+      && this.sizing().placement?.allPlaced !== false
+      && this.sizing().services.every(service => service.capacityRpsPerInstance > 0);
   }
 
   requiredPeak() {
@@ -629,7 +636,8 @@ export class Sim {
   readQueueDepth(only) {
     const nodes = this.nodes.filter((n) => n.kind !== "source" && (!only || only.includes(n.id))).map((n) => ({
       id: n.id, label: n.label, kind: n.kind, technology: n.technology, status: this.status(n), up: this.isUp(n),
-      availableCopies: this.availableCopies(n), capacityRpsPerInstance: n.cap,
+      availableCopies: this.availableCopies(n), requestedRpsPerInstance: n.cap, capacityRpsPerInstance: this.capacityPerCopy(n),
+      capacityModel: this.sizing().services.find(service => service.id === n.id).capacityModel,
       theoreticalCapacityRps: Math.round(this.theoreticalCapacity(n)), slowdownFactor: n.slow,
       ...(n.kind === "db" ? { replicaReadPct: this.replicaPct } : {}),
       instances: n.inst, maxInstances: n.max, utilizationPct: Math.round(n.util * 100),
@@ -645,7 +653,7 @@ export class Sim {
       retryAmplification: +(1 + Math.min(this.retries * this.clientFail, this.retries)).toFixed(2),
       endToEnd: { p99Ms: this.kpi.p99, errorPct: this.kpi.err, goodRps: this.kpi.good, slaMet: this.slaOk() },
       bottleneck: nodes[0] ? nodes[0].id : null, nodes, version: this.version,
-      capacityAssumptions: "RPS per instance is an editable workload assumption; examples are illustrative. Theoretical capacity assumes all configured copies run at full speed. capacityRps is effective simulated capacity from running copies and slowdown. Database read replicas use an illustrative read-routing boost, with no primary promotion. CPU/RAM/storage determine placement, not measured utilization or throughput.",
+      capacityAssumptions: "Requested RPS is capped by illustrative CPU and RAM workload limits. capacityRpsPerInstance is modeled sustainable throughput for one copy; theoretical capacity assumes all configured copies run, and capacityRps accounts for placement, availability and slowdown. capacityModel exposes the limiting factor and assumptions. These are not measured hardware benchmarks. Database read replicas use an illustrative read-routing boost, with no primary promotion.",
       ...(this.pricing.vps ? { hosts: this.sizing().placement.hosts.map(({ id, up }) => ({ id, up })), unplacedCopies: this.sizing().placement.unplaced.length } : {}),
       edges: this.edges.map((e) => `${e.from}->${e.to}`),
     };
@@ -814,6 +822,7 @@ export class Sim {
     if (this.locked) { return { ok: false, reason: "The blueprint is already locked." }; }
     if (this.sizing().placement?.allPlaced === false) return { ok: false, reason: "Some service copies cannot fit on the VPS fleet. Resolve placement before locking." };
     if (!this.sizing().budget.withinBudget) return { ok: false, reason: "Monthly hosting exceeds the budget. Adjust the plan or budget." };
+    if (this.sizing().services.some(service => !service.capacityRpsPerInstance)) return { ok: false, reason: "A service has insufficient per-copy resources for the modeled workload. Increase its CPU or RAM." };
     if (!this.healthyDesign()) return { ok: false, reason: "Restore failed or degraded services and servers before exporting." };
     if (!this.backgroundOk()) return { ok: false, reason: "Background work is unavailable, overloaded or queued. Restore capacity and clear the backlog." };
     if (!this.slaOk()) {
@@ -844,7 +853,7 @@ export class Sim {
     const safeLabel = s => s.replace(/[^a-zA-Z0-9 _.-]/gu, c => "#" + c.codePointAt(0) + ";");
     const mm = ["flowchart LR"];
     for (const n of this.nodes) {
-      const extra = n.kind === "source" ? "" : (n.technology && n.technology !== "Generic" ? "<br/>" + safeLabel(n.technology) : "") + `<br/>${n.inst}x ${Math.round(n.cap)} rps` + (n.limit ? `<br/>limit ${Math.round(n.limit)}` : "") + (n.cb ? "<br/>circuit breaker" : "") + (n.replicas ? `<br/>${n.replicas} read replicas` : "");
+      const extra = n.kind === "source" ? "" : (n.technology && n.technology !== "Generic" ? "<br/>" + safeLabel(n.technology) : "") + `<br/>${n.inst}x ${Math.round(this.capacityPerCopy(n))} rps` + (n.limit ? `<br/>limit ${Math.round(n.limit)}` : "") + (n.cb ? "<br/>circuit breaker" : "") + (n.replicas ? `<br/>${n.replicas} read replicas` : "");
       mm.push(`  ${id(n.id)}["${safeLabel(n.label)}${extra}"]`);
     }
     for (const e of this.edges) {
@@ -859,7 +868,7 @@ export class Sim {
       `source: ${JSON.stringify(this.nodes.find(n => n.kind === "source").id)}`,
       "services:",
       ...real.map((n) => [
-        `  - name: ${JSON.stringify(n.id)}`, `    label: ${JSON.stringify(n.label)}`, `    kind: ${n.kind}`, `    technology: ${JSON.stringify(n.technology ?? "Generic")}`, `    replicas: ${n.inst}`, `    capacityRpsPerReplica: ${Math.round(n.cap)}`,
+        `  - name: ${JSON.stringify(n.id)}`, `    label: ${JSON.stringify(n.label)}`, `    kind: ${n.kind}`, `    technology: ${JSON.stringify(n.technology ?? "Generic")}`, `    replicas: ${n.inst}`, `    requestedRpsPerReplica: ${n.cap}`, `    capacityRpsPerReplica: ${Math.round(this.capacityPerCopy(n))}`,
         n.limit ? `    rateLimitRps: ${Math.round(n.limit)}` : null,
         n.cb ? "    circuitBreaker: { errorThreshold: 0.5, openSeconds: 4, fallback: stale }" : null,
         n.kind === "cache" ? `    expectedHitRatio: ${n.hit}` : null,

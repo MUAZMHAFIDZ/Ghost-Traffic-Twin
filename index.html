@@ -72,15 +72,15 @@
             <div id="editor-technology">
               <label>Technology / language / framework <select name="technology"></select></label>
               <label id="editor-custom-tech" hidden>Custom technology <input name="customTechnology" maxlength="60" placeholder="e.g. Kotlin / Ktor"></label>
-              <p class="editor-muted">Choose a stack for the blueprint. Set capacity and resource assumptions independently.</p>
+              <p class="editor-muted">Choose a stack for the blueprint. Role-based CPU and RAM limits constrain requested capacity.</p>
             </div>
             <div class="btns"><button type="button" id="editor-connect" class="primary">? Connect to?</button><button type="button" id="editor-delete" class="danger">Delete service</button></div>
             <div id="editor-target" hidden><label>Connect to <select name="to"></select></label></div>
             <details id="editor-node-advanced"><summary>Advanced service settings</summary>
               <div id="editor-capacity" class="editor-fields">
-                <label>Assumed RPS per instance <input name="cap" type="number" min="1" max="200000" step="any" required></label>
+                <label>Requested RPS per instance <input name="cap" type="number" min="1" max="200000" step="any" required></label>
                 <label>Instances <input name="inst" type="number" min="1" max="24" required></label>
-                <p class="editor-muted">Use a benchmark or load test of one copy at its planned CPU, RAM and storage. Example capacities are illustrative.</p>
+                <p class="editor-muted">Requested throughput is capped by the CPU and RAM model. Review the modeled limit in Service capacity after running the draft.</p>
               </div>
               <div class="editor-fields">
                 <label>X position (0?1) <input name="x" type="number" min="0" max="1" step="any" required></label>
@@ -135,8 +135,8 @@
   </div>
   <section class="service-capacity" aria-labelledby="service-capacity-heading">
     <h3 id="service-capacity-heading">Service capacity</h3>
-    <p class="muted compact">RPS means requests per second. Set each copy's throughput using a benchmark or load test with the same workload and hardware. Example values are illustrative.</p>
-    <p class="sizing-note">Theoretical capacity assumes all configured copies run at full speed. Effective capacity uses copies that fit on online servers and are running, including any simulated slowdown. These are service-level estimates; the full traffic test checks queues, latency and errors across the topology.</p>
+    <p class="muted compact">RPS means requests per second. Set a requested throughput per copy; the model limits it to what the allocated CPU and RAM can support under illustrative workload assumptions.</p>
+    <p class="sizing-note">Theoretical capacity sums the resource-limited throughput of all configured copies. Effective capacity uses copies that fit on online servers and are running, including any simulated slowdown. These are service-level estimates; the full traffic test checks queues, latency and errors across the topology.</p>
     <div id="service-cards" class="service-cards"></div>
   </section>
   <dialog id="service-edit-dialog" class="host-edit-dialog" aria-labelledby="service-edit-title">
@@ -144,14 +144,15 @@
       <fieldset>
         <legend id="service-edit-title">Edit service</legend>
         <div class="sizing-fields">
-          <label>Assumed RPS per instance<input name="cap" type="number" min="1" max="200000" step="any" required></label>
+          <label>Requested RPS per instance<input name="cap" type="number" min="1" max="200000" step="any" required></label>
           <label>Instances (copies)<input name="inst" type="number" min="1" max="24" step="1" required></label>
           <label>vCPU per copy<input name="vcpu" type="number" min="0.01" max="256" step="any" required></label>
           <label>RAM per copy (GiB)<input name="ramGiB" type="number" min="0.01" max="4096" step="any" required></label>
           <label>Storage per copy (GiB)<input name="storageGiB" type="number" min="0" max="1000000" step="any" required></label>
         </div>
-        <p class="sizing-note">Example: if one tested instance sustains 500 RPS within your latency and error targets, use 500. Three identical running instances give 1,500 theoretical RPS. If only two fit, effective capacity is 1,000 RPS before slowdown.</p>
-        <p class="sizing-note">vCPU reserves processing power, RAM reserves working memory and storage reserves disk space. These determine which copies fit. Changing hardware may change measured throughput; benchmark again before editing RPS. Database read replicas use a separate simulated read-routing boost and cannot replace a failed primary.</p>
+        <p class="sizing-note">The model uses the smaller of requested RPS, CPU capacity and available working-memory capacity. Increase resources or reduce the target if the model reports a limit.</p>
+        <p class="sizing-note">Role-based estimates assume a lightweight workload. Storage affects placement; actual CPU time, memory, disk I/O and database performance require benchmarks. Database read replicas use a simulated read-routing boost and cannot replace a failed primary.</p>
+        <p class="sizing-note" id="service-capacity-preview" role="status"></p>
         <p id="service-edit-feedback" role="status"></p>
         <div class="btns"><button type="submit" class="primary">Save service</button><button type="button" id="service-edit-cancel">Cancel</button></div>
       </fieldset>
@@ -168,6 +169,7 @@
     <form id="vps-form">
       <fieldset>
         <legend>Default server configuration</legend>
+        <p class="sizing-note">System reserve is at least 0.1 vCPU, 0.2 GiB RAM and 1 GiB disk per server, even at 0%.</p>
         <p class="sizing-note">Used by servers without custom specifications. Changing server size affects available space for service copies.</p>
         <div class="sizing-fields" id="vps-fields"></div>
         <button type="submit" class="primary">Apply deployment</button>

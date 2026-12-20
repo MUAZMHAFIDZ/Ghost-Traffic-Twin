@@ -711,7 +711,7 @@ class Page {
       insight = `${busiest.label} is busiest at ${utilization}% of simulated capacity (${Math.round(busiest.lam).toLocaleString()} incoming RPS / ${Math.round(this.sim.capacity(busiest)).toLocaleString()} available RPS).`;
       if (busiest.kind === "db") action = "Review database throughput and query load. Consider caching reads or scaling database capacity; read replicas only help eligible reads.";
       else {
-        const desired = Math.ceil(busiest.lam / (busiest.cap * 0.75));
+        const desired = Math.ceil(busiest.lam / (this.sim.capacityPerCopy(busiest) * 0.75));
         action = desired > busiest.inst && desired <= 24
           ? `Consider ${desired} copies of ${busiest.label} for a 75% request-capacity target. Check server placement, then retest or run Auto-fix.`
           : "Review per-copy throughput, queues, retries and downstream latency. Retest after changing the affected service.";

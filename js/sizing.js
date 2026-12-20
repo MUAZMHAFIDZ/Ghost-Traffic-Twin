@@ -1,11 +1,11 @@
-import { DEFAULT_VPS, planPlacement, validateVps } from "./placement.js";
+import { DEFAULT_VPS, planPlacement, systemReserve, validateVps } from "./placement.js";
 
 export const DEFAULT_PRICING = Object.freeze({
   vps: DEFAULT_VPS, hours: 730, averageRps: 10, payloadKB: 2, budget: 30,
 });
 
 // Illustrative reservations per running copy for a lightweight self-hosted stack.
-// Capacity and latency in the queue simulator are independent workload inputs.
+// Reservations constrain placement and the illustrative workload capacity model.
 export const PROFILES = Object.freeze({
   gateway: [0.15, 0.25, 1],
   auth: [0.25, 0.5, 2],
@@ -17,6 +17,32 @@ export const PROFILES = Object.freeze({
   queue: [0.25, 0.5, 4],
 });
 export const RESOURCE_KEYS = ["vcpu", "ramGiB", "storageGiB"];
+// Illustrative CPU milliseconds per operation, resident RAM GiB, and KiB per
+// in-flight operation. Lightweight proxy/cache/queue operations assume small
+// messages and efficient processing; these are model parameters, not benchmarks.
+export const WORKLOAD_PROFILES = Object.freeze({
+  gateway: [0.025, 0.05, 32],
+  auth: [0.06, 0.125, 128],
+  service: [0.1, 0.125, 128],
+  backend: [0.2, 0.125, 128],
+  worker: [0.3, 0.125, 256],
+  db: [0.05, 0.25, 128],
+  cache: [0.0075, 0.125, 4],
+  queue: [0.01, 0.125, 8],
+});
+
+export function capacityEstimate(kind, requestedRps, perCopy, baseMs = 10) {
+  const [cpuMs, residentGiB, inflightKiB] = WORKLOAD_PROFILES[kind];
+  // Allow at least 50 ms of active request buffering, including I/O.
+  const residenceMs = Math.max(50, baseMs);
+  const cpuRps = Math.floor(perCopy.vcpu * 1000 / cpuMs);
+  const memoryRps = Math.floor(Math.max(0, perCopy.ramGiB - residentGiB) * 1048576 / inflightKiB * 1000 / residenceMs);
+  const resourceLimitRps = Math.min(cpuRps, memoryRps);
+  return { requestedRps, cpuRps, memoryRps, resourceLimitRps,
+    modeledRps: Math.min(requestedRps, resourceLimitRps),
+    limitingFactor: requestedRps <= resourceLimitRps ? "target" : cpuRps <= memoryRps ? "CPU" : "RAM",
+    cpuMs, residentGiB, inflightKiB, residenceMs };
+}
 export const PROFILE_BOUNDS = [[0.01, 256], [0.01, 4096], [0, 1000000]];
 export const PRICING_FIELDS = [
   ["averageRps", "Average external RPS (monthly)", 0, 200000, 0.1],
@@ -26,13 +52,13 @@ export const PRICING_FIELDS = [
 ];
 
 export const ASSUMPTIONS = [
-  "CPU, RAM and disk are editable per-copy reservations for an illustrative lightweight stack, independent of simulated RPS. Replace them with measurements for your actual application, data and technology.",
-  "The queue simulator uses independently configured throughput and latency. Passing its SLA does not establish real hardware performance.",
-  "The fixed bill sums all rented VPS prices, including idle and offline hosts. OS reserve is deducted from each host before placement.",
+  "Per-copy RPS is the minimum of requested throughput, CPU budget divided by assumed CPU time per operation, and RAM above resident memory divided by per-operation buffer size and residence time (at least 50 ms). Role profiles are illustrative, not hardware benchmarks.",
+  "CPU, RAM and disk reservations constrain placement. Model throughput uses CPU and RAM; disk I/O, dataset size, technology-specific performance and network limits require real workload measurements.",
+  "The fixed bill sums all rented VPS prices, including idle and offline hosts. Each host reserves the greater of the chosen OS percentage and 0.1 vCPU, 0.2 GiB RAM and 1 GiB disk respectively.",
   "Network bandwidth uses scenario offered RPS × outbound KB per external request × 8 / 1000. Monthly transfer uses average external RPS × payload KB × 3600 × hours / 1000000 (decimal GB).",
   "Outbound estimates assume one response per external request; internal transfers, replication, ingress, bandwidth overages, taxes, backups and AI inference are excluded.",
   "Whole copies must fit CPU, RAM and storage reservations. Auto placement spreads replicas where possible; pinned copies stay on their selected host. Host outages do not repack or promote database replicas.",
-  "RPS per instance is an editable benchmark or load-test assumption. Built-in values are illustrative. Hardware reservations determine placement; CPU utilization, memory pressure and disk I/O are not measured.",
+  "Requested RPS can be based on a benchmark. The illustrative resource ceiling still applies; passing simulated SLA does not establish measured hardware performance.",
 ];
 
 export function validatePricing(pricing) {
@@ -51,8 +77,10 @@ export function estimateSizing(nodes, pricing, failedHosts = [], offeredRps = 0)
     const allocation = Object.hasOwn(pricing.allocations || {}, n.id) ? pricing.allocations[n.id] : PROFILES[n.kind];
     const copies = n.inst + (n.replicas || 0);
     const perCopy = Object.fromEntries(RESOURCE_KEYS.map((key, i) => [key, allocation[i]]));
+    const capacityModel = capacityEstimate(n.kind, n.cap, perCopy, n.base);
     return { id: n.id, label: n.label, kind: n.kind, technology: n.technology ?? "Generic",
-      capacityRpsPerInstance: n.cap, instances: n.inst, readReplicas: n.replicas || 0, perCopy,
+      requestedRpsPerInstance: n.cap, capacityRpsPerInstance: capacityModel.modeledRps, capacityModel,
+      instances: n.inst, readReplicas: n.replicas || 0, perCopy,
       ...Object.fromEntries(RESOURCE_KEYS.map(key => [key, perCopy[key] * copies])) };
   });
   const placement = planPlacement(services, pricing.vps, failedHosts, pricing.assignments, pricing.hostOverrides);
@@ -81,7 +109,6 @@ const VPS_BUNDLES = [
 export function recommendVps(estimate) {
   const { services, totals, pricing } = estimate;
   const reservePct = pricing.vps.reservePct;
-  const usable = 1 - reservePct / 100;
   const pins = pricing.assignments || {};
   const minHosts = Math.max(1, ...Object.entries(pins).filter(([key]) => {
     const [id, copy] = key.split(":");
@@ -91,8 +118,10 @@ export function recommendVps(estimate) {
   let best = null;
   for (const [vcpu, ramGiB, storageGiB, monthlyUsd] of VPS_BUNDLES) {
     const spec = { vcpu, ramGiB, storageGiB, monthlyUsd, reservePct };
-    if (services.some(service => RESOURCE_KEYS.some(key => service.perCopy[key] > spec[key] * usable + 1e-9))) continue;
-    const lowerBound = Math.max(minHosts, ...RESOURCE_KEYS.map(key => Math.ceil(totals[key] / (spec[key] * usable) - 1e-9)));
+    const reserved = systemReserve(spec);
+    const usable = Object.fromEntries(RESOURCE_KEYS.map(key => [key, spec[key] - reserved[key]]));
+    if (services.some(service => RESOURCE_KEYS.some(key => service.perCopy[key] > usable[key] + 1e-9))) continue;
+    const lowerBound = Math.max(minHosts, ...RESOURCE_KEYS.map(key => Math.ceil(totals[key] / usable[key] - 1e-9)));
     for (let count = lowerBound; count <= 64 && (!best || count * monthlyUsd < best.totalUsd); count++) {
       const vps = { ...spec, count };
       if (!planPlacement(services, vps, [], pins).allPlaced) continue;

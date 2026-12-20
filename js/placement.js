@@ -17,12 +17,19 @@ export function validateVps(vps) {
 
 const resources = ["vcpu", "ramGiB", "storageGiB"];
 
+// Illustrative minimum for a lightweight OS and essential system processes.
+export const SYSTEM_MINIMUM = Object.freeze({ vcpu: 0.1, ramGiB: 0.2, storageGiB: 1 });
+
+export function systemReserve(spec) {
+  return Object.fromEntries(resources.map(key => [key, Math.max(SYSTEM_MINIMUM[key], spec[key] * spec.reservePct / 100)]));
+}
+
 export function planPlacement(services, vps, failedHosts = [], assignments = {}, overrides = {}) {
   const hosts = Array.from({ length: vps.count }, (_, i) => {
     const id = `vps-${i + 1}`;
     const spec = { ...vps, ...overrides[id] };
     const capacity = Object.fromEntries(resources.map(key => [key, spec[key]]));
-    const reserved = Object.fromEntries(resources.map(key => [key, capacity[key] * spec.reservePct / 100]));
+    const reserved = systemReserve(spec);
     const usable = Object.fromEntries(resources.map(key => [key, capacity[key] - reserved[key]]));
     return { id, up: !failedHosts.includes(id), capacity, reserved, usable,
       monthlyUsd: spec.monthlyUsd, reservePct: spec.reservePct,
@@ -37,7 +44,7 @@ export function planPlacement(services, vps, failedHosts = [], assignments = {},
   // Place pinned copies first, then database primaries and larger allocations. Spread copies of
   // a service across distinct hosts when capacity permits. Outages never repack.
   const largest = Object.fromEntries(resources.map(key => [key, Math.max(...hosts.map(host => host.usable[key]))]));
-  const size = copy => Math.max(...resources.map(key => copy.demand[key] / largest[key]));
+  const size = copy => Math.max(...resources.map(key => copy.demand[key] / Math.max(largest[key], 1e-9)));
   const priority = copy => copy.kind === "db" && !copy.replica ? 0 : 1;
   const pinned = copy => assignments[`${copy.serviceId}:${copy.copy}`];
   copies.sort((a, b) => Number(!!pinned(b)) - Number(!!pinned(a)) || priority(a) - priority(b) || size(b) - size(a));
@@ -45,7 +52,7 @@ export function planPlacement(services, vps, failedHosts = [], assignments = {},
   for (const copy of copies) {
     const eligible = hosts.filter(host => (!pinned(copy) || host.id === pinned(copy)) && resources.every(key => host.used[key] + copy.demand[key] <= host.usable[key] + 1e-9));
     const sameService = host => host.allocations.filter(row => row.serviceId === copy.serviceId).length;
-    const utilization = host => resources.reduce((sum, key) => sum + host.used[key] / host.usable[key], 0);
+    const utilization = host => resources.reduce((sum, key) => sum + host.used[key] / Math.max(host.usable[key], 1e-9), 0);
     eligible.sort((a, b) => sameService(a) - sameService(b) || utilization(a) - utilization(b));
     const host = eligible[0];
     if (!host) { unplaced.push(copy); continue; }

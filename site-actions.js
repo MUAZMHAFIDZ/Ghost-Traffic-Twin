@@ -35,7 +35,7 @@ class SiteActions {
   static inspect() {
     return {
       name: "inspect_node_queue_depth",
-      description: "Read simulated request saturation, queues, per-instance RPS assumptions, theoretical and effective capacity (capacityRps), running copies, errors, latency and end-to-end metrics. Set includeArchitecture for the full graph and includeSizing for resource reservations, VPS placement, costs, budget and an isolated 20-second scale-out trial when applicable. Set evaluateSavings to test lower-cost plans on local copies, including a one-fewer-VPS trial with outage comparison. Changes nothing.",
+      description: "Read simulated request saturation, queues, requested per-instance RPS, modeled CPU/RAM capacity and limiting factor, theoretical and effective capacity (capacityRps), running copies, errors, latency and end-to-end metrics. Set includeArchitecture for the full graph and includeSizing for resource reservations, VPS placement, costs, budget and an isolated 20-second scale-out trial when applicable. Set evaluateSavings to test lower-cost plans on local copies, including a one-fewer-VPS trial with outage comparison. Changes nothing.",
       effect: "read",
       inputSchema: {
         type: "object", additionalProperties: false,

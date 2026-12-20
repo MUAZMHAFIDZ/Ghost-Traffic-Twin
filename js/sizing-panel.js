@@ -1,4 +1,4 @@
-import { PRICING_FIELDS, PROFILE_BOUNDS, RESOURCE_KEYS, recommendVps } from "./sizing.js";
+import { PRICING_FIELDS, PROFILE_BOUNDS, RESOURCE_KEYS, capacityEstimate, recommendVps } from "./sizing.js";
 import { VPS_FIELDS } from "./placement.js";
 
 const number = value => value.toLocaleString("en-US", { maximumFractionDigits: 3 });
@@ -61,6 +61,7 @@ export class SizingPanel {
     this.hostDialog = this.find("#host-edit-dialog");
     this.serviceDialog = this.find("#service-edit-dialog");
     this.serviceEditor = this.find("#service-edit-form");
+    this.serviceEditor.addEventListener("input", () => this.previewServiceCapacity());
     this.find("#service-edit-cancel").addEventListener("click", () => this.serviceDialog.close());
     this.find("#recommendation-settings").addEventListener("click", () => this.find("#edit-fleet").click());
     this.serviceEditor.addEventListener("submit", event => {
@@ -147,10 +148,25 @@ export class SizingPanel {
     this.find("#service-edit-title").textContent = `Edit ${service.label}`;
     this.find("#service-edit-feedback").textContent = "";
     const form = this.serviceEditor.elements;
-    form.cap.value = service.capacityRpsPerInstance;
+    form.cap.value = service.requestedRpsPerInstance;
     form.inst.value = service.instances;
     for (const key of RESOURCE_KEYS) form[key].value = service.perCopy[key];
+    this.previewServiceCapacity();
     this.serviceDialog.showModal();
+  }
+
+  previewServiceCapacity() {
+    const node = this.page.sim.node(this.editingService?.id);
+    const output = this.find("#service-capacity-preview");
+    if (!node || !this.serviceEditor.checkValidity()) {
+      output.textContent = "Enter valid capacity and resource values to preview throughput.";
+      return;
+    }
+    const form = this.serviceEditor.elements;
+    const resources = Object.fromEntries(RESOURCE_KEYS.map(key => [key, Number(form[key].value)]));
+    const model = capacityEstimate(node.kind, Number(form.cap.value), resources, node.base);
+    output.textContent = `Modeled capacity: ${number(model.modeledRps)} RPS/copy × ${form.inst.value} copies = ${number(model.modeledRps * Number(form.inst.value))} RPS before placement. CPU limit: ${number(model.cpuRps)}; RAM limit: ${number(model.memoryRps)} RPS/copy. Limiting factor: ${model.limitingFactor}. `;
+    output.textContent += `Assumes ${model.cpuMs} ms CPU/operation, ${model.residentGiB} GiB resident memory, ${model.inflightKiB} KiB per active operation for at least ${model.residenceMs} ms.`;
   }
 
   renderServiceCards(services) {
@@ -168,6 +184,9 @@ export class SizingPanel {
       edit.addEventListener("click", () => this.editService(service.id));
       const throughput = document.createElement("p");
       throughput.textContent = `${number(service.capacityRpsPerInstance)} RPS/copy · ${service.instances} ${service.instances === 1 ? "copy" : "copies"}${service.readReplicas ? ` + ${service.readReplicas} read replica${service.readReplicas === 1 ? "" : "s"}` : ""}`;
+      if (service.capacityModel.limitingFactor !== "target") {
+        throughput.textContent += ` · Requested ${number(service.requestedRpsPerInstance)} RPS/copy; limited by ${service.capacityModel.limitingFactor}`;
+      }
       const capacity = document.createElement("p");
       capacity.textContent = `Theoretical: ${number(sim.theoreticalCapacity(node))} RPS · Effective: ${number(sim.capacity(node))} RPS`;
       const availability = document.createElement("small");
